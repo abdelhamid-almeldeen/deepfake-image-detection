@@ -136,15 +136,35 @@ def load_config(path: str | Path) -> dict[str, Any]:
     return normalized
 
 
-def resolve_output_dir(config: Mapping[str, Any], override: str | Path | None) -> Path:
-    """Use the explicit override, else Google Drive when mounted, else local artifacts."""
+def resolve_output_dir(
+    config: Mapping[str, Any],
+    override: str | Path | None,
+    *,
+    drive_mount_root: str | Path | None = None,
+) -> Path:
+    """Use the explicit override, else Google Drive when mounted, else local artifacts.
+
+    On a fresh Colab mount the leaf artifacts directory does not exist yet, so a
+    path under an existing Drive mount root still selects Drive instead of
+    silently falling back to the ephemeral local workspace.
+    """
 
     if override is not None:
         return Path(override)
+
     paths = config["paths"]
     drive_dir = paths.get("drive_artifacts_dir")
-    if drive_dir and Path(str(drive_dir)).exists():
-        return Path(str(drive_dir))
+    if drive_dir:
+        drive_path = Path(str(drive_dir))
+        mount_root = (
+            Path(str(drive_mount_root))
+            if drive_mount_root is not None
+            else Path(str(paths.get("drive_mount_root", "/content/drive")))
+        )
+        under_mount = drive_path == mount_root or mount_root in drive_path.parents
+        if drive_path.exists() or (under_mount and mount_root.exists()):
+            return drive_path
+
     return Path(str(paths["local_artifacts_dir"]))
 
 
@@ -270,8 +290,8 @@ def _leakage_check(
         if split_of[left] != split_of[right]:
             near_cross.append(
                 {
-                    "left": f"{split_of[left]}:{hashes[left]:016x}",
-                    "right": f"{split_of[right]}:{hashes[right]:016x}",
+                    "left": f"{split_of[left]}:{phash_hex(hashes[left], hash_size)}",
+                    "right": f"{split_of[right]}:{phash_hex(hashes[right], hash_size)}",
                 }
             )
 
@@ -334,6 +354,10 @@ def run_phase1(
     output_root = resolve_output_dir(config, output_dir)
     resolved_cache = resolve_cache_dir(config, cache_dir)
 
+    dedup_config = config["dedup"]
+    hash_size = int(dedup_config["phash_hash_size"])
+    threshold = int(dedup_config["phash_hamming_threshold"])
+
     if dataset_source is None:
         source_splits = load_hf_splits(
             str(config["hf_dataset_id"]),
@@ -349,20 +373,20 @@ def run_phase1(
         canonical_class_names=config["class_names"],
         image_size=int(config["image_size"]),
         max_samples=max_samples,
+        phash_hash_size=hash_size,
     )
 
     # Global ordering guarantees deterministic keep/removal decisions.
     ordered = sorted(scan.records, key=lambda record: (record.source_split, record.source_index))
 
-    dedup_config = config["dedup"]
     md5_result = (
         deduplicate_md5(ordered) if dedup_config.get("md5", True) else DedupResult(kept=list(ordered), groups=[])
     )
     phash_result = (
         deduplicate_phash(
             md5_result.kept,
-            hash_size=int(dedup_config["phash_hash_size"]),
-            threshold=int(dedup_config["phash_hamming_threshold"]),
+            hash_size=hash_size,
+            threshold=threshold,
         )
         if dedup_config.get("phash", True)
         else DedupResult(kept=list(md5_result.kept), groups=[])
@@ -374,9 +398,6 @@ def run_phase1(
         seed=int(config["seed"]),
     )
 
-    hash_size = int(dedup_config["phash_hash_size"])
-    threshold = int(dedup_config["phash_hamming_threshold"])
-
     manifest_paths: dict[str, Path] = {}
     for split_name in SPLIT_NAMES:
         manifest_path = output_root / "splits" / f"{split_name}.csv"
@@ -387,17 +408,12 @@ def run_phase1(
     balance = _class_balance(phash_result.kept, config["class_names"])
     split_payload: dict[str, Any] = {}
     for split_name in SPLIT_NAMES:
-        records = split_records[split_name]
-        counts = Counter(record.label_name for record in records)
-        per_class = {name: int(counts.get(name, 0)) for name in config["class_names"]}
+        split_balance = _class_balance(split_records[split_name], config["class_names"])
         split_payload[split_name] = {
-            "count": len(records),
-            "proportions": (len(records) / clean_total if clean_total else 0.0),
-            "per_class": per_class,
-            "per_class_proportions": {
-                name: (per_class[name] / len(records) if records else 0.0)
-                for name in config["class_names"]
-            },
+            "count": split_balance["total"],
+            "proportions": (split_balance["total"] / clean_total if clean_total else 0.0),
+            "per_class": split_balance["per_class"],
+            "per_class_proportions": split_balance["proportions"],
             "manifest": f"splits/{split_name}.csv",
         }
 

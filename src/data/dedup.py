@@ -25,7 +25,7 @@ from PIL import Image
 
 HASH_SIZE = 8
 HAMMING_THRESHOLD = 4
-HIGHRFREQ_FACTOR = 4
+HIGHFREQ_FACTOR = 4
 
 T = TypeVar("T")
 
@@ -53,7 +53,7 @@ def compute_phash(image: Image.Image, hash_size: int = HASH_SIZE) -> int:
     if hash_size <= 0:
         raise ValueError("hash_size must be a positive integer")
 
-    sample_size = hash_size * HIGHRFREQ_FACTOR
+    sample_size = hash_size * HIGHFREQ_FACTOR
     grayscale = image.convert("L").resize((sample_size, sample_size), Image.Resampling.LANCZOS)
     pixels = np.asarray(grayscale, dtype=np.float64)
 
@@ -65,7 +65,12 @@ def compute_phash(image: Image.Image, hash_size: int = HASH_SIZE) -> int:
     median = np.median(flattened[1:]) if flattened.size > 1 else np.median(flattened)
     bits = flattened > median
 
-    return int.from_bytes(np.packbits(bits).tobytes(), byteorder="big")
+    # ``np.packbits`` pads the final byte on the right; for bit counts that are
+    # not a multiple of 8, shift the padding out so the ``hash_size**2`` bits
+    # occupy the LSBs exactly as ``band_layout`` and ``phash_hex`` assume.
+    packed = np.packbits(bits).tobytes()
+    value = int.from_bytes(packed, byteorder="big")
+    return value >> ((-bits.size) % 8)
 
 
 def phash_hex(value: int, hash_size: int = HASH_SIZE) -> str:
@@ -108,6 +113,31 @@ def _band_value(value: int, offset: int, width: int) -> int:
     return (int(value) >> offset) & ((1 << width) - 1)
 
 
+def _empty_band_index(layout: Sequence[tuple[int, int]]) -> list[dict[int, list[int]]]:
+    return [defaultdict(list) for _ in layout]
+
+
+def _candidate_positions(
+    index: Sequence[dict[int, list[int]]],
+    value: int,
+    layout: Sequence[tuple[int, int]],
+) -> set[int]:
+    candidates: set[int] = set()
+    for band, (offset, width) in enumerate(layout):
+        candidates.update(index[band].get(_band_value(value, offset, width), ()))
+    return candidates
+
+
+def _index_position(
+    index: Sequence[dict[int, list[int]]],
+    value: int,
+    position: int,
+    layout: Sequence[tuple[int, int]],
+) -> None:
+    for band, (offset, width) in enumerate(layout):
+        index[band][_band_value(value, offset, width)].append(position)
+
+
 def find_near_duplicate_pairs(
     hashes: Sequence[int],
     *,
@@ -131,20 +161,15 @@ def find_near_duplicate_pairs(
         return [(i, j) for i in range(len(values)) for j in range(i + 1, len(values))]
 
     layout = band_layout(hash_bits, threshold + 1)
-    index: list[dict[int, list[int]]] = [defaultdict(list) for _ in layout]
+    index = _empty_band_index(layout)
 
     pairs: list[tuple[int, int]] = []
     for current, value in enumerate(values):
-        candidates: set[int] = set()
-        for band, (offset, width) in enumerate(layout):
-            candidates.update(index[band].get(_band_value(value, offset, width), ()))
-
-        for candidate in sorted(candidates):
+        for candidate in sorted(_candidate_positions(index, value, layout)):
             if hamming_distance(value, values[candidate]) <= threshold:
                 pairs.append((candidate, current))
 
-        for band, (offset, width) in enumerate(layout):
-            index[band][_band_value(value, offset, width)].append(current)
+        _index_position(index, value, current, layout)
 
     return pairs
 
@@ -190,13 +215,16 @@ def deduplicate_md5(records: Sequence[T]) -> DedupResult:
     for record in records:
         digest = getattr(record, "md5")
         if digest in keepers:
-            groups[digest].removed.append(record)
+            group = groups.get(digest)
+            if group is None:
+                group = DuplicateGroup(key=digest, keeper=keepers[digest])
+                groups[digest] = group
+            group.removed.append(record)
         else:
             keepers[digest] = record
-            groups[digest] = DuplicateGroup(key=digest, keeper=record)
             kept.append(record)
 
-    return DedupResult(kept=kept, groups=[group for group in groups.values() if group.removed])
+    return DedupResult(kept=kept, groups=list(groups.values()))
 
 
 def deduplicate_phash(
@@ -229,22 +257,19 @@ def deduplicate_phash(
         return DedupResult(kept=[keeper], groups=groups)
 
     layout = band_layout(hash_bits, min(threshold + 1, hash_bits))
-    index: list[dict[int, list[int]]] = [defaultdict(list) for _ in layout]
+    index = _empty_band_index(layout)
 
     kept: list[T] = []
+    kept_hashes: list[int] = []
     groups: dict[int, DuplicateGroup] = {}
 
     for record in records:
         value = int(getattr(record, "phash"))
-        candidates: set[int] = set()
-        for band, (offset, width) in enumerate(layout):
-            candidates.update(index[band].get(_band_value(value, offset, width), ()))
-
         match = next(
             (
                 index_of_keeper
-                for index_of_keeper in sorted(candidates)
-                if hamming_distance(value, int(getattr(kept[index_of_keeper], "phash"))) <= threshold
+                for index_of_keeper in sorted(_candidate_positions(index, value, layout))
+                if hamming_distance(value, kept_hashes[index_of_keeper]) <= threshold
             ),
             None,
         )
@@ -252,13 +277,13 @@ def deduplicate_phash(
         if match is None:
             position = len(kept)
             kept.append(record)
-            for band, (offset, width) in enumerate(layout):
-                index[band][_band_value(value, offset, width)].append(position)
+            kept_hashes.append(value)
+            _index_position(index, value, position, layout)
         else:
             group = groups.get(match)
             if group is None:
                 group = DuplicateGroup(
-                    key=phash_hex(int(getattr(kept[match], "phash")), hash_size),
+                    key=phash_hex(kept_hashes[match], hash_size),
                     keeper=kept[match],
                 )
                 groups[match] = group

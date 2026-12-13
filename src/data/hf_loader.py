@@ -18,7 +18,7 @@ from typing import Any
 
 from PIL import Image
 
-from .dedup import compute_phash
+from .dedup import HASH_SIZE, compute_phash
 
 IMAGE_COLUMN = "image"
 LABEL_COLUMN = "label"
@@ -112,7 +112,6 @@ def resolve_label_mapping(
 
     source_names = _extract_label_names(features, label_column)
     source_index_to_label: dict[int, int] = {}
-    canonical_to_source: dict[int, int] = {}
     seen_normalized: dict[str, int] = {}
 
     for source_index, name in enumerate(source_names):
@@ -131,9 +130,7 @@ def resolve_label_mapping(
                 f"Unexpected dataset class name {name!r}; expected exactly {sorted(canonical)} "
                 "(case-insensitive). Refusing to guess real/fake ordering."
             )
-        canonical_index = canonical[normalized]
-        source_index_to_label[source_index] = canonical_index
-        canonical_to_source[canonical_index] = source_index
+        source_index_to_label[source_index] = canonical[normalized]
 
     missing = sorted(set(canonical) - set(seen_normalized))
     if missing:
@@ -155,11 +152,20 @@ def resolve_label_mapping(
 # Image decoding / standardization
 # --------------------------------------------------------------------------- #
 def standardize_image(image: Image.Image, image_size: int = IMAGE_SIZE) -> Image.Image:
-    """Convert a valid image to RGB and resize it to ``image_size`` square."""
+    """Convert a valid image to RGB and resize it to ``image_size`` square.
+
+    Native ``256x256`` RGB images (the overwhelming majority of this dataset)
+    skip both conversions entirely.
+    """
 
     if image_size <= 0:
         raise ValueError("image_size must be a positive integer")
-    return image.convert("RGB").resize((image_size, image_size), Image.Resampling.LANCZOS)
+    standardized = image if image.mode == "RGB" else image.convert("RGB")
+    if standardized.size != (image_size, image_size):
+        standardized = standardized.resize(
+            (image_size, image_size), Image.Resampling.LANCZOS
+        )
+    return standardized
 
 
 def _png_bytes(image: Image.Image) -> bytes:
@@ -195,14 +201,11 @@ def decode_image(payload: Any) -> tuple[bytes | None, Image.Image | None, str | 
     elif isinstance(payload, Image.Image):
         try:
             payload.load()
-            raw_bytes = _png_bytes(payload)
         except Exception as exc:
             return None, None, f"{type(exc).__name__}: {exc}"
-        return raw_bytes, payload, None
-    elif isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
-        if not payload:
-            return None, None, "empty image sequence"
-        return decode_image(payload[0])
+        # Canonical bytes are produced only after mode validation (and from the
+        # standardized RGB image), since PNG cannot encode CMYK/YCbCr/LAB/HSV/F.
+        return None, payload, None
     else:
         return None, None, f"unsupported image payload type: {type(payload).__name__}"
 
@@ -273,7 +276,7 @@ def normalize_splits(dataset_source: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Scanning / audit accumulation
 # --------------------------------------------------------------------------- #
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImageRecord:
     """A validated, standardized image plus the metadata Phase 1 persists."""
 
@@ -317,6 +320,7 @@ def scan_dataset(
     canonical_class_names: Sequence[str],
     image_size: int = IMAGE_SIZE,
     max_samples: int | None = None,
+    phash_hash_size: int = HASH_SIZE,
     image_column: str = IMAGE_COLUMN,
     label_column: str = LABEL_COLUMN,
 ) -> ScanResult:
@@ -330,11 +334,35 @@ def scan_dataset(
         raise ValueError("Dataset source contains no splits.")
     if max_samples is not None and max_samples <= 0:
         raise ValueError("max_samples must be a positive integer when provided.")
+    if phash_hash_size <= 0:
+        raise ValueError("phash_hash_size must be a positive integer.")
 
     canonical = [str(name).strip().lower() for name in canonical_class_names]
-    records: list[ImageRecord] = []
-    source_label_names: dict[str, list[str]] = {}
+
+    # Resolve and cross-check every split up front so label mistakes fail fast,
+    # and never slip through when --max-samples stops before a later split.
     resolutions: dict[str, LabelResolution] = {}
+    source_label_names: dict[str, list[str]] = {}
+    for split_name in sorted(splits):
+        resolution = resolve_label_mapping(
+            getattr(splits[split_name], "features", None),
+            canonical,
+            label_column=label_column,
+        )
+        resolutions[split_name] = resolution
+        source_label_names[split_name] = resolution.source_names
+
+    first_split = sorted(resolutions)[0]
+    reference = resolutions[first_split]
+    for split_name, resolution in resolutions.items():
+        if split_name != first_split and resolution.source_index_to_label != reference.source_index_to_label:
+            raise ValueError(
+                f"Dataset splits disagree on label index ordering: {split_name} uses "
+                f"{resolution.source_index_to_label}, {first_split} uses "
+                f"{reference.source_index_to_label}."
+            )
+
+    records: list[ImageRecord] = []
 
     raw_per_source_split: dict[str, int] = {}
     raw_per_class_counts: Counter[str] = Counter()
@@ -349,13 +377,7 @@ def scan_dataset(
 
     for split_name in sorted(splits):
         split = splits[split_name]
-        resolution = resolve_label_mapping(
-            getattr(split, "features", None),
-            canonical,
-            label_column=label_column,
-        )
-        resolutions[split_name] = resolution
-        source_label_names[split_name] = resolution.source_names
+        resolution = resolutions[split_name]
 
         length = len(split)
         raw_per_source_split[split_name] = 0
@@ -421,18 +443,31 @@ def scan_dataset(
                 )
                 continue
 
-            if raw_bytes is None:  # pragma: no cover - decode_image guarantees bytes
-                raw_bytes = _png_bytes(image)
+            try:
+                standardized = standardize_image(image, image_size=image_size)
+                canonical_bytes = (
+                    raw_bytes if raw_bytes is not None else _png_bytes(standardized)
+                )
+            except Exception as exc:
+                corrupted_count += 1
+                _append_sample(
+                    corrupted_samples,
+                    {
+                        "source_split": split_name,
+                        "source_index": index,
+                        "reason": f"standardization failed: {type(exc).__name__}: {exc}",
+                    },
+                )
+                continue
 
-            standardized = standardize_image(image, image_size=image_size)
             record = ImageRecord(
                 source_split=split_name,
                 source_index=index,
                 sample_id=f"{split_name}:{index}",
                 label=canonical_label,
                 label_name=label_name,
-                md5=hashlib.md5(raw_bytes).hexdigest(),
-                phash=compute_phash(standardized),
+                md5=hashlib.md5(canonical_bytes).hexdigest(),
+                phash=compute_phash(standardized, hash_size=phash_hash_size),
                 width=image.width,
                 height=image.height,
                 original_mode=image.mode,
@@ -442,22 +477,6 @@ def scan_dataset(
 
         if max_samples is not None and raw_total >= max_samples:
             break
-
-    # Every split must agree on how source indices map to canonical classes.
-    first_split = sorted(resolutions)[0]
-    reference = resolutions[first_split]
-    for split_name, resolution in resolutions.items():
-        if resolution.mapping != reference.mapping:
-            raise ValueError(
-                f"Dataset splits disagree on class names: {split_name} has "
-                f"{resolution.mapping}, {first_split} has {reference.mapping}."
-            )
-        if split_name != first_split and resolution.source_index_to_label != reference.source_index_to_label:
-            raise ValueError(
-                f"Dataset splits disagree on label index ordering: {split_name} uses "
-                f"{resolution.source_index_to_label}, {first_split} uses "
-                f"{reference.source_index_to_label}."
-            )
 
     return ScanResult(
         records=records,
