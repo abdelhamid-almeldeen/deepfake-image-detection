@@ -52,6 +52,10 @@ def test_notebook_wires_phase2_training_and_resume(notebook_path: Path):
     assert "src.training.train" in code
     assert "--resume" in code
     assert "RESUME" in code
+    assert "BATCH_SIZE" in code
+    assert "GRAD_ACCUM_STEPS" in code
+    assert "--batch-size" in code
+    assert "--grad-accum-steps" in code
     assert "/content/cache" in code
     assert "deepfake-image-detection/artifacts" in code
     assert "_inference.pt" in code
