@@ -15,6 +15,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from src.data.hf_loader import decode_image, load_hf_splits, normalize_splits
 from src.data.splits import load_config, resolve_cache_dir, resolve_output_dir
 from src.data.transforms import build_eval_transform, build_train_transform
 from src.models import factory
-from src.training.export import export_inference_checkpoint
+from src.training.export import _atomic_torch_save, export_inference_checkpoint
 from src.training.metrics import compute_metrics
 
 TRAINING_DEFAULTS: dict[str, Any] = {
@@ -215,8 +216,9 @@ def _autocast(device: torch.device, amp: AmpState):
 class ManifestDataset(Dataset):
     """Reload exact Phase 1 rows by ``(source_split, source_index)``.
 
-    The dataset only stores primitives plus the injected split mapping, so it
-    remains picklable for ``DataLoader(num_workers > 0)``.
+    The dataset stores compact parallel tuples/NumPy arrays plus the injected
+    split mapping, avoiding per-row Python dicts and fork CoW memory bloat when
+    using ``DataLoader(num_workers > 0)``.
     """
 
     def __init__(
@@ -230,6 +232,17 @@ class ManifestDataset(Dataset):
         manifest_path = Path(manifest_path)
         if not manifest_path.exists():
             raise FileNotFoundError(f"Split manifest not found: {manifest_path}")
+        if max_samples is not None and max_samples <= 0:
+            raise ValueError("max_samples must be a positive integer when provided.")
+
+        self.manifest_path = manifest_path
+        self._splits = dict(splits)
+        self._transform = transform
+        split_lengths = {name: len(source) for name, source in self._splits.items()}
+
+        source_splits: list[str] = []
+        source_indices: list[int] = []
+        labels: list[int] = []
 
         with manifest_path.open("r", encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
@@ -240,48 +253,48 @@ class ManifestDataset(Dataset):
                 raise ValueError(
                     f"Split manifest {manifest_path} is missing required columns {sorted(missing)}."
                 )
-            rows = list(reader)
 
-        if max_samples is not None:
-            if max_samples <= 0:
-                raise ValueError("max_samples must be a positive integer when provided.")
-            rows = rows[:max_samples]
-        if not rows:
+            for row in reader:
+                if max_samples is not None and len(labels) >= max_samples:
+                    break
+                split_name = sys.intern(str(row["source_split"]))
+                if split_name not in split_lengths:
+                    raise KeyError(
+                        f"Dataset source has no split {split_name!r} required by "
+                        f"{self.manifest_path}."
+                    )
+                source_index = int(row["source_index"])
+                split_len = split_lengths[split_name]
+                if source_index < 0 or source_index >= split_len:
+                    raise IndexError(
+                        f"Manifest row {row.get('sample_id')!r} has out-of-bounds "
+                        f"source_index={source_index} for split {split_name!r} "
+                        f"(len={split_len})."
+                    )
+                label = int(row["label"])
+                if label not in (0, 1):
+                    raise ValueError(
+                        f"Manifest row {row.get('sample_id')!r} has non-binary label {label}."
+                    )
+                source_splits.append(split_name)
+                source_indices.append(source_index)
+                labels.append(label)
+
+        if not labels:
             raise ValueError(f"Split manifest {manifest_path} contains no rows.")
 
-        self.manifest_path = manifest_path
-        self._splits = dict(splits)
-        self._transform = transform
-        self._rows: list[dict[str, Any]] = []
-        for row in rows:
-            label = int(row["label"])
-            if label not in (0, 1):
-                raise ValueError(
-                    f"Manifest row {row.get('sample_id')!r} has non-binary label {label}."
-                )
-            self._rows.append(
-                {
-                    "source_split": str(row["source_split"]),
-                    "source_index": int(row["source_index"]),
-                    "label": label,
-                    "label_name": str(row["label_name"]),
-                    "sample_id": row.get("sample_id"),
-                }
-            )
+        self._source_splits: tuple[str, ...] = tuple(source_splits)
+        self._source_indices: np.ndarray = np.asarray(source_indices, dtype=np.int64)
+        self._labels: np.ndarray = np.asarray(labels, dtype=np.int8)
 
     def __len__(self) -> int:
-        return len(self._rows)
+        return int(self._labels.shape[0])
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, int]:
-        row = self._rows[index]
-        source = self._splits.get(row["source_split"])
-        if source is None:
-            raise KeyError(
-                f"Dataset source has no split {row['source_split']!r} required by "
-                f"{self.manifest_path}."
-            )
-
-        sample = source[row["source_index"]]
+        split_name = self._source_splits[index]
+        source_index = int(self._source_indices[index])
+        label = int(self._labels[index])
+        sample = self._splits[split_name][source_index]
         if isinstance(sample, Mapping):
             payload = sample.get("image")
         else:  # pragma: no cover - defensive for alternate dataset surfaces
@@ -290,11 +303,12 @@ class ManifestDataset(Dataset):
         _raw_bytes, image, error = decode_image(payload)
         if error is not None or image is None:
             raise ValueError(
-                f"Unable to decode image for {row.get('sample_id')}: {error or 'unknown error'}"
+                f"Unable to decode image for {split_name}:{source_index}: "
+                f"{error or 'unknown error'}"
             )
 
         tensor = self._transform(image)
-        return tensor, int(row["label"])
+        return tensor, label
 
 
 def _seed_worker(worker_id: int) -> None:
@@ -356,18 +370,38 @@ def build_scheduler(
 # --------------------------------------------------------------------------- #
 # Checkpoint / JSON persistence
 # --------------------------------------------------------------------------- #
-def _atomic_torch_save(payload: Any, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(payload, temporary)
-    os.replace(temporary, path)
-
-
 def _atomic_json_save(payload: Mapping[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
+
+
+def _write_history_report(
+    history_path: Path,
+    *,
+    short_name: str,
+    model_name: str,
+    best_metric: float,
+    best_epoch: int,
+    patience: int,
+    stopped_early: bool,
+    history: Sequence[Mapping[str, Any]],
+) -> None:
+    _atomic_json_save(
+        {
+            "short_name": short_name,
+            "model_name": model_name,
+            "epochs_completed": len(history),
+            "best_metric": best_metric,
+            "best_val_roc_auc": best_metric,
+            "best_epoch": best_epoch,
+            "early_stopping_patience": patience,
+            "stopped_early": stopped_early,
+            "history": list(history),
+        },
+        history_path,
+    )
 
 
 def _checkpoint_payload(
@@ -383,6 +417,7 @@ def _checkpoint_payload(
     history: Sequence[Mapping[str, Any]],
     metadata: Mapping[str, Any],
     total_epochs: int,
+    stopped_early: bool = False,
 ) -> dict[str, Any]:
     return {
         "model_state_dict": model.state_dict(),
@@ -395,6 +430,7 @@ def _checkpoint_payload(
         "epochs_without_improvement": int(epochs_without_improvement),
         "history": list(history),
         "total_epochs": int(total_epochs),
+        "stopped_early": bool(stopped_early),
         "short_name": metadata["short_name"],
         "model_name": metadata["model_name"],
         "image_size": int(metadata["image_size"]),
@@ -414,6 +450,7 @@ def _load_resume_checkpoint(
     scheduler: torch.optim.lr_scheduler.LRScheduler,
     amp: AmpState,
     metadata: Mapping[str, Any],
+    total_epochs: int | None = None,
 ) -> dict[str, Any]:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(checkpoint, Mapping):
@@ -428,6 +465,13 @@ def _load_resume_checkpoint(
         raise ValueError("Resume checkpoint class order does not match canonical real/fake.")
     if int(checkpoint.get("image_size", -1)) != factory.IMAGE_SIZE:
         raise ValueError("Resume checkpoint image_size is not locked to 256.")
+    if total_epochs is not None:
+        ckpt_total = checkpoint.get("total_epochs")
+        if ckpt_total is None or int(ckpt_total) != int(total_epochs):
+            raise ValueError(
+                f"Resume checkpoint total_epochs ({ckpt_total!r}) does not match "
+                f"configured total_epochs ({total_epochs})."
+            )
 
     model.load_state_dict(checkpoint["model_state_dict"])
     optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
@@ -463,7 +507,9 @@ def _train_epoch(
             logits = model(inputs)
             loss = criterion(logits, targets)
 
-        scaled_loss = loss / grad_accum_steps
+        window_start = (batch_index // grad_accum_steps) * grad_accum_steps
+        window_size = min(grad_accum_steps, num_batches - window_start)
+        scaled_loss = loss / window_size
         if amp.scaler is not None:
             amp.scaler.scale(scaled_loss).backward()
         else:
@@ -550,6 +596,8 @@ def train_model(
     cache_dir: str | Path | None = None,
     resume: bool = False,
     epochs: int | None = None,
+    batch_size: int | None = None,
+    grad_accum_steps: int | None = None,
     max_train_samples: int | None = None,
     max_val_samples: int | None = None,
     device: str | torch.device | None = None,
@@ -564,6 +612,16 @@ def train_model(
         training = {**training, "epochs": int(epochs)}
         if not 1 <= training["epochs"] <= MAX_EPOCHS:
             raise ValueError(f"--epochs must be within [1, {MAX_EPOCHS}].")
+        config = {**config, "training": training}
+    if batch_size is not None:
+        training = {**training, "batch_size": int(batch_size)}
+        if training["batch_size"] < 1:
+            raise ValueError("--batch-size must be at least 1.")
+        config = {**config, "training": training}
+    if grad_accum_steps is not None:
+        training = {**training, "grad_accum_steps": int(grad_accum_steps)}
+        if training["grad_accum_steps"] < 1:
+            raise ValueError("--grad-accum-steps must be at least 1.")
         config = {**config, "training": training}
 
     seed = int(training["seed"])
@@ -660,6 +718,8 @@ def train_model(
     history: list[dict[str, Any]] = []
     stopped_early = False
 
+    patience = int(training["early_stopping_patience"])
+
     if resume and last_path.exists():
         checkpoint = _load_resume_checkpoint(
             last_path,
@@ -668,110 +728,122 @@ def train_model(
             scheduler=scheduler,
             amp=amp,
             metadata=metadata,
+            total_epochs=total_epochs,
         )
         start_epoch = int(checkpoint["epoch"]) + 1
         best_metric = float(checkpoint.get("best_metric", -1.0))
         best_epoch = int(checkpoint.get("best_epoch", 0))
         epochs_without_improvement = int(checkpoint.get("epochs_without_improvement", 0))
         history = [dict(entry) for entry in checkpoint.get("history", [])]
-
-    patience = int(training["early_stopping_patience"])
-    for epoch in range(start_epoch, total_epochs + 1):
-        epoch_started = time.perf_counter()
-        if hasattr(train_loader, "generator") and train_loader.generator is not None:
-            train_loader.generator.manual_seed(seed + epoch)
-
-        current_lr = float(optimizer.param_groups[0]["lr"])
-        train_loss = _train_epoch(
-            model,
-            train_loader,
-            criterion,
-            optimizer,
-            resolved_device,
-            amp,
-            int(training["grad_accum_steps"]),
-        )
-        val_metrics = evaluate(model, val_loader, criterion, resolved_device, amp)
-        scheduler.step()
-
-        val_auc = float(val_metrics["roc_auc"])
-        improved = val_auc > best_metric + 1e-9
-        if improved:
-            best_metric = val_auc
-            best_epoch = epoch
-            epochs_without_improvement = 0
-        else:
-            epochs_without_improvement += 1
-
-        history.append(
-            {
-                "epoch": epoch,
-                "train_loss": float(train_loss),
-                "val_loss": float(val_metrics["loss"]),
-                "val_accuracy": float(val_metrics["accuracy"]),
-                "val_precision": float(val_metrics["precision"]),
-                "val_recall": float(val_metrics["recall"]),
-                "val_f1": float(val_metrics["f1"]),
-                "val_roc_auc": val_auc,
-                "lr": current_lr,
-                "epoch_seconds": float(time.perf_counter() - epoch_started),
-            }
+        stopped_early = bool(checkpoint.get("stopped_early", False)) or (
+            epochs_without_improvement >= patience
         )
 
-        payload = _checkpoint_payload(
-            model=model,
-            optimizer=optimizer,
-            scheduler=scheduler,
-            amp=amp,
-            epoch=epoch,
-            best_metric=best_metric,
-            best_epoch=best_epoch,
-            epochs_without_improvement=epochs_without_improvement,
-            history=history,
-            metadata=metadata,
-            total_epochs=total_epochs,
-        )
-        _atomic_torch_save(payload, last_path)
-        if improved:
-            _atomic_torch_save(payload, best_path)
+    if not stopped_early and start_epoch <= total_epochs:
+        for epoch in range(start_epoch, total_epochs + 1):
+            epoch_started = time.perf_counter()
+            if hasattr(train_loader, "generator") and train_loader.generator is not None:
+                train_loader.generator.manual_seed(seed + epoch)
 
-        _atomic_json_save(
-            {
-                "short_name": short_name,
-                "model_name": config["model_name"],
-                "epochs_completed": len(history),
-                "best_metric": best_metric,
-                "best_val_roc_auc": best_metric,
-                "best_epoch": best_epoch,
-                "early_stopping_patience": patience,
-                "stopped_early": False,
-                "history": history,
-            },
-            history_path,
-        )
+            current_lr = float(optimizer.param_groups[0]["lr"])
+            train_loss = _train_epoch(
+                model,
+                train_loader,
+                criterion,
+                optimizer,
+                resolved_device,
+                amp,
+                int(training["grad_accum_steps"]),
+            )
+            val_metrics = evaluate(model, val_loader, criterion, resolved_device, amp)
+            scheduler.step()
 
-        if epochs_without_improvement >= patience:
-            stopped_early = True
-            break
+            val_auc = float(val_metrics["roc_auc"])
+            improved = val_auc > best_metric + 1e-9
+            if improved:
+                best_metric = val_auc
+                best_epoch = epoch
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += 1
+
+            epoch_seconds = float(time.perf_counter() - epoch_started)
+            history.append(
+                {
+                    "epoch": epoch,
+                    "train_loss": float(train_loss),
+                    "val_loss": float(val_metrics["loss"]),
+                    "val_accuracy": float(val_metrics["accuracy"]),
+                    "val_precision": float(val_metrics["precision"]),
+                    "val_recall": float(val_metrics["recall"]),
+                    "val_f1": float(val_metrics["f1"]),
+                    "val_roc_auc": val_auc,
+                    "lr": current_lr,
+                    "epoch_seconds": epoch_seconds,
+                }
+            )
+
+            stopped_early = epochs_without_improvement >= patience
+            best_tag = " [BEST]" if improved else ""
+            print(
+                f"Epoch {epoch}/{total_epochs} | train_loss={train_loss:.4f} | "
+                f"val_loss={val_metrics['loss']:.4f} | val_roc_auc={val_auc:.4f} | "
+                f"val_f1={val_metrics['f1']:.4f} | lr={current_lr:.2e} | "
+                f"{epoch_seconds:.1f}s{best_tag}",
+                flush=True,
+            )
+
+            payload = _checkpoint_payload(
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                amp=amp,
+                epoch=epoch,
+                best_metric=best_metric,
+                best_epoch=best_epoch,
+                epochs_without_improvement=epochs_without_improvement,
+                history=history,
+                metadata=metadata,
+                total_epochs=total_epochs,
+                stopped_early=stopped_early,
+            )
+            _atomic_torch_save(payload, last_path)
+            if improved:
+                _atomic_torch_save(payload, best_path)
+
+            _write_history_report(
+                history_path,
+                short_name=short_name,
+                model_name=config["model_name"],
+                best_metric=best_metric,
+                best_epoch=best_epoch,
+                patience=patience,
+                stopped_early=stopped_early,
+                history=history,
+            )
+
+            if stopped_early:
+                print(
+                    f"[EARLY STOP] No val_roc_auc improvement for {patience} epoch(s); "
+                    f"best={best_metric:.4f} at epoch {best_epoch}.",
+                    flush=True,
+                )
+                break
 
     if not last_path.exists() or not best_path.exists():  # pragma: no cover - defensive
         raise RuntimeError("Training finished without persisting required checkpoints.")
 
     inference_path = export_inference_checkpoint(best_path, inference_path)
 
-    _atomic_json_save(
-        {
-            "short_name": short_name,
-            "model_name": config["model_name"],
-            "epochs_completed": len(history),
-            "best_metric": best_metric,
-            "best_val_roc_auc": best_metric,
-            "best_epoch": best_epoch,
-            "early_stopping_patience": patience,
-            "stopped_early": stopped_early,
-            "history": history,
-        },
+    _write_history_report(
         history_path,
+        short_name=short_name,
+        model_name=config["model_name"],
+        best_metric=best_metric,
+        best_epoch=best_epoch,
+        patience=patience,
+        stopped_early=stopped_early,
+        history=history,
     )
 
     return {
@@ -779,6 +851,7 @@ def train_model(
         "model_name": config["model_name"],
         "device": str(resolved_device),
         "amp": amp.name,
+        "batch_size": int(training["batch_size"]),
         "grad_accum_steps": int(training["grad_accum_steps"]),
         "start_epoch": start_epoch,
         "epochs_completed": len(history),
@@ -815,6 +888,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cache-dir", default=None, help="Hugging Face cache (Colab local SSD).")
     parser.add_argument("--resume", action="store_true", help="Resume from <short_name>/last.pt.")
     parser.add_argument("--epochs", type=int, default=None, help="Override the configured epoch cap.")
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Override the configured per-device batch size (>= 1).",
+    )
+    parser.add_argument(
+        "--grad-accum-steps",
+        type=int,
+        default=None,
+        help="Override the configured gradient accumulation steps (>= 1).",
+    )
     parser.add_argument("--max-train-samples", type=int, default=None, help="Smoke-run cap.")
     parser.add_argument("--max-val-samples", type=int, default=None, help="Smoke-run cap.")
     return parser
@@ -833,6 +918,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         cache_dir=args.cache_dir,
         resume=args.resume,
         epochs=args.epochs,
+        batch_size=args.batch_size,
+        grad_accum_steps=args.grad_accum_steps,
         max_train_samples=args.max_train_samples,
         max_val_samples=args.max_val_samples,
     )
@@ -844,6 +931,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "model_name": result["model_name"],
                 "device": result["device"],
                 "amp": result["amp"],
+                "batch_size": result["batch_size"],
+                "grad_accum_steps": result["grad_accum_steps"],
                 "start_epoch": result["start_epoch"],
                 "epochs_completed": result["epochs_completed"],
                 "best_metric": result["best_metric"],
