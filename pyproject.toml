@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deepfake-image-detection"
+version = "0.1.0"
+description = "Image-Only Deepfake Detection and Explainable AI System (EfficientNetV2-M, ConvNeXt-Small, SwinV2-Small)"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

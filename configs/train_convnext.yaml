@@ -1,0 +1,28 @@
+model_name: "convnext_small.fb_in22k_ft_in1k"
+short_name: "convnext_small"
+architecture_family: "modern_cnn"
+pretrained: true
+image_size: 256
+num_classes: 2
+
+training:
+  epochs: 10
+  batch_size: 64
+  grad_accum_steps: 1
+  lr: 1.0e-4
+  weight_decay: 5.0e-2
+  warmup_epochs: 1
+  label_smoothing: 0.05
+  early_stopping_patience: 3
+  early_stopping_metric: "val_roc_auc"
+  mixed_precision: "auto"
+  num_workers: 4
+  seed: 42
+
+augmentation:
+  horizontal_flip_prob: 0.5
+  color_jitter:
+    brightness: 0.05
+    contrast: 0.05
+    saturation: 0.05
+    hue: 0.01

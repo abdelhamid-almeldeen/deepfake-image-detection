@@ -1,0 +1,23 @@
+hf_dataset_id: "Hemg/deepfake-and-real-images"
+image_size: 256
+seed: 42
+
+class_names:
+  - "real"
+  - "fake"
+
+splits:
+  train: 0.80
+  val: 0.10
+  test: 0.10
+
+dedup:
+  md5: true
+  phash: true
+  phash_hash_size: 8
+  phash_hamming_threshold: 4
+
+paths:
+  colab_cache_dir: "/content/cache"
+  drive_artifacts_dir: "/content/drive/MyDrive/deepfake-image-detection/artifacts"
+  local_artifacts_dir: "artifacts"

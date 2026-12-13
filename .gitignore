@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.Python
+build/
+dist/
+.venv/
+venv/
+env/
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# Jupyter & Tests
+.ipynb_checkpoints/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Model Checkpoints & Weights
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
+
+# Dataset & Cache (root-anchored so src/data/ is tracked)
+/data/
+/cache/
+*.parquet
+*.arrow
+
+# Artifacts (keep lightweight reports tracked, ignore heavy splits/checkpoints/samples)
+artifacts/checkpoints/*
+!artifacts/checkpoints/.gitkeep
+artifacts/splits/*
+!artifacts/splits/.gitkeep
+artifacts/samples/*
+!artifacts/samples/.gitkeep
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
