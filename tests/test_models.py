@@ -86,8 +86,12 @@ def test_target_layer_hooks_produce_four_dimensional_feature_maps(built):
 
     assert len(captured) == 1
     feature_map = captured[0]
+    reshape = factory.get_reshape_transform(model)
     if short_name == "swinv2_small":
-        feature_map = reshape_transform(feature_map)
+        assert reshape is not None
+        feature_map = reshape(feature_map)
+    else:
+        assert reshape is None
 
     assert feature_map.dim() == 4
     assert feature_map.shape[0] == 1

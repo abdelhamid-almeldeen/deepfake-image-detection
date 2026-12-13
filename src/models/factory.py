@@ -9,6 +9,7 @@ hardcoded outside the documentation and tests.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -238,8 +239,29 @@ def _validate_metadata(payload: Mapping[str, Any], spec: ModelSpec) -> None:
             numeric = [float(value) for value in values]
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Checkpoint {key} values must be numeric.") from exc
+        if not all(math.isfinite(value) for value in numeric):
+            raise ValueError(f"Checkpoint {key} values must be finite.")
         if key == "std" and any(value <= 0 for value in numeric):
             raise ValueError("Checkpoint std values must be positive.")
+
+
+def _validate_normalization(
+    payload: Mapping[str, Any],
+    expected_mean: tuple[float, ...],
+    expected_std: tuple[float, ...],
+    *,
+    atol: float = 1e-4,
+) -> None:
+    for key, expected in (("mean", expected_mean), ("std", expected_std)):
+        values = payload.get(key)
+        if values is None:
+            continue
+        numeric = [float(value) for value in values]
+        if any(not math.isclose(obs, exp, rel_tol=0.0, abs_tol=atol) for obs, exp in zip(numeric, expected)):
+            raise ValueError(
+                f"Checkpoint {key} {numeric!r} does not match expected normalization "
+                f"{list(expected)!r} within atol={atol}."
+            )
 
 
 def load_inference_checkpoint(
@@ -268,6 +290,10 @@ def load_inference_checkpoint(
         raise ValueError("Inference checkpoint 'state_dict' must be a mapping.")
 
     model = build_model(spec.short_name, pretrained=False)
+    expected_mean, expected_std = resolve_normalization(model)
+    _validate_normalization(payload, expected_mean, expected_std)
+    if isinstance(map_location, (str, torch.device)):
+        model = model.to(map_location)
     model.load_state_dict(state_dict)
     model.eval()
 
@@ -277,8 +303,7 @@ def load_inference_checkpoint(
         if key != "state_dict"
     }
     if "mean" not in metadata or "std" not in metadata:
-        mean, std = resolve_normalization(model)
-        metadata.setdefault("mean", list(mean))
-        metadata.setdefault("std", list(std))
+        metadata.setdefault("mean", list(expected_mean))
+        metadata.setdefault("std", list(expected_std))
     metadata.setdefault("num_classes", NUM_CLASSES)
     return model, metadata
