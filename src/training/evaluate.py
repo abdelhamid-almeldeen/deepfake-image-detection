@@ -16,7 +16,7 @@ import json
 import os
 import random
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,7 +98,13 @@ def _read_test_manifest_rows(
             source_split = str(row["source_split"])
             source_index = int(row["source_index"])
             sample_id = str(row.get("sample_id") or f"{source_split}:{source_index}")
-            label_name = str(row["label_name"])
+            label_name = str(row["label_name"]).strip()
+            expected_label_name = factory.CLASS_NAMES[label]
+            if label_name != expected_label_name:
+                raise ValueError(
+                    f"Manifest row {sample_id!r} has inconsistent label={label} and "
+                    f"label_name={label_name!r}; expected {expected_label_name!r}."
+                )
             rows.append(
                 _TestRow(
                     sample_id=sample_id,
@@ -119,6 +125,9 @@ def _resolve_checkpoint_targets(
     models: Sequence[str] | None = None,
     checkpoints: Sequence[str | Path] | None = None,
 ) -> list[tuple[str | None, Path]]:
+    if models and checkpoints:
+        raise ValueError("Cannot specify both 'models' and 'checkpoints'; provide one or neither.")
+
     if checkpoints:
         targets: list[tuple[str | None, Path]] = []
         seen_paths: set[Path] = set()
@@ -192,38 +201,25 @@ def _build_error_analysis(
         prob_fake = float(prob_fake_raw)
         prob_real = float(1.0 - prob_fake)
         predicted_label = 1 if prob_fake >= threshold else 0
-        predicted_name = factory.CLASS_NAMES[predicted_label]
+        if row.label == predicted_label:
+            continue
 
-        if row.label == 0 and predicted_label == 1:
-            false_positives.append(
-                {
-                    "sample_id": row.sample_id,
-                    "source_split": row.source_split,
-                    "source_index": row.source_index,
-                    "true_label": row.label,
-                    "true_label_name": row.label_name,
-                    "predicted_label": predicted_label,
-                    "predicted_label_name": predicted_name,
-                    "prob_real": prob_real,
-                    "prob_fake": prob_fake,
-                    "confidence": prob_fake,
-                }
-            )
-        elif row.label == 1 and predicted_label == 0:
-            false_negatives.append(
-                {
-                    "sample_id": row.sample_id,
-                    "source_split": row.source_split,
-                    "source_index": row.source_index,
-                    "true_label": row.label,
-                    "true_label_name": row.label_name,
-                    "predicted_label": predicted_label,
-                    "predicted_label_name": predicted_name,
-                    "prob_real": prob_real,
-                    "prob_fake": prob_fake,
-                    "confidence": prob_real,
-                }
-            )
+        record = {
+            "sample_id": row.sample_id,
+            "source_split": row.source_split,
+            "source_index": row.source_index,
+            "true_label": row.label,
+            "true_label_name": row.label_name,
+            "predicted_label": predicted_label,
+            "predicted_label_name": factory.CLASS_NAMES[predicted_label],
+            "prob_real": prob_real,
+            "prob_fake": prob_fake,
+            "confidence": prob_fake if predicted_label == 1 else prob_real,
+        }
+        if row.label == 0:
+            false_positives.append(record)
+        else:
+            false_negatives.append(record)
 
     false_positives.sort(key=lambda item: (-item["prob_fake"], item["sample_id"]))
     false_negatives.sort(key=lambda item: (-item["prob_real"], item["sample_id"]))
@@ -277,6 +273,14 @@ def _build_cross_model_error_analysis(
             for name, ids in unique_error_ids.items()
         },
     }
+
+
+def _atomic_write_png(output_path: Path, write_fn: Callable[[Path], None]) -> Path:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_suffix(".png.tmp")
+    write_fn(tmp_path)
+    os.replace(tmp_path, output_path)
+    return output_path
 
 
 def _render_confusion_matrix_pillow(
@@ -334,10 +338,7 @@ def _render_confusion_matrix_pillow(
             draw.text((x0 + cell_size // 2 - 14, y0 + cell_size // 2 - 16), count_text, fill=text_color, font=font)
             draw.text((x0 + cell_size // 2 - 22, y0 + cell_size // 2 + 4), pct_text, fill=text_color, font=font)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_suffix(".png.tmp")
-    image.save(tmp_path, format="PNG")
-    os.replace(tmp_path, output_path)
+    _atomic_write_png(output_path, lambda tmp_path: image.save(tmp_path, format="PNG"))
 
 
 def _render_confusion_matrix_png(
@@ -361,41 +362,48 @@ def _render_confusion_matrix_png(
         )
         return output_path
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    max_val = max((max(int(v) for v in row) for row in matrix), default=1) or 1
     fig, ax = plt.subplots(figsize=(5.5, 4.5), dpi=150)
-    im = ax.imshow(matrix, interpolation="nearest", cmap="Blues")
-    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    try:
+        im = ax.imshow(
+            matrix,
+            interpolation="nearest",
+            cmap="Blues",
+            vmin=0,
+            vmax=max_val,
+        )
+        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
-    ticks = [0, 1]
-    ax.set_xticks(ticks, labels=list(factory.CLASS_NAMES))
-    ax.set_yticks(ticks, labels=list(factory.CLASS_NAMES))
-    ax.set_xlabel("Predicted label")
-    ax.set_ylabel("True label")
-    ax.set_title(
-        f"{short_name}\nAcc {metrics['accuracy']:.4f} | ROC-AUC {metrics['roc_auc']:.4f}"
-    )
+        ticks = [0, 1]
+        ax.set_xticks(ticks, labels=list(factory.CLASS_NAMES))
+        ax.set_yticks(ticks, labels=list(factory.CLASS_NAMES))
+        ax.set_xlabel("Predicted label")
+        ax.set_ylabel("True label")
+        ax.set_title(
+            f"{short_name}\nAcc {metrics['accuracy']:.4f} | ROC-AUC {metrics['roc_auc']:.4f}"
+        )
 
-    max_val = max((max(row) for row in matrix), default=1) or 1
-    for r_idx in range(2):
-        row_total = max(1, sum(int(v) for v in matrix[r_idx]))
-        for c_idx in range(2):
-            val = int(matrix[r_idx][c_idx])
-            color = "white" if val > max_val * 0.55 else "black"
-            ax.text(
-                c_idx,
-                r_idx,
-                f"{val}\n({100.0 * val / row_total:.1f}%)",
-                ha="center",
-                va="center",
-                color=color,
-            )
+        for r_idx in range(2):
+            row_total = max(1, sum(int(v) for v in matrix[r_idx]))
+            for c_idx in range(2):
+                val = int(matrix[r_idx][c_idx])
+                color = "white" if val > max_val * 0.55 else "black"
+                ax.text(
+                    c_idx,
+                    r_idx,
+                    f"{val}\n({100.0 * val / row_total:.1f}%)",
+                    ha="center",
+                    va="center",
+                    color=color,
+                )
 
-    fig.tight_layout()
-    tmp_path = output_path.with_suffix(".png.tmp")
-    fig.savefig(tmp_path, format="png", dpi=150)
-    plt.close(fig)
-    os.replace(tmp_path, output_path)
-    return output_path
+        fig.tight_layout()
+        return _atomic_write_png(
+            output_path,
+            lambda tmp_path: fig.savefig(tmp_path, format="png", dpi=150),
+        )
+    finally:
+        plt.close(fig)
 
 
 def _pick_class_mix(
@@ -486,9 +494,10 @@ def _export_curated_samples(
         standardized = standardize_image(decoded, image_size=factory.IMAGE_SIZE)
 
         target_path = samples_dir / filename
-        tmp_png = target_path.with_suffix(".png.tmp")
-        standardized.save(tmp_png, format="PNG")
-        os.replace(tmp_png, target_path)
+        _atomic_write_png(
+            target_path,
+            lambda tmp_path: standardized.save(tmp_path, format="PNG"),
+        )
 
         predictions = {}
         for name in model_names:
@@ -687,11 +696,11 @@ def evaluate_models(
             "short_name": short_name,
             "model_name": str(metadata["model_name"]),
             "image_size": int(metadata.get("image_size", factory.IMAGE_SIZE)),
-            "checkpoint": str(checkpoint_path),
+            "checkpoint": checkpoint_path.name,
             "best_val_roc_auc": metadata.get("best_val_roc_auc"),
             "best_epoch": metadata.get("best_epoch"),
             "metrics": metrics,
-            "confusion_matrix_plot": str(cm_plot_path),
+            "confusion_matrix_plot": cm_plot_path.name,
             "error_analysis": error_analysis,
         }
         comparison_table.append(

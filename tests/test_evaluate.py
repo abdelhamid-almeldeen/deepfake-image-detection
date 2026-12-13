@@ -215,8 +215,18 @@ def test_multi_model_evaluation_report_error_analysis_and_samples(
             assert item["predicted_label"] == 0
             assert item["predicted_label_name"] == "real"
 
-        cm_plot = Path(entry["confusion_matrix_plot"])
+        assert entry["checkpoint"] == f"{short_name}_inference.pt"
+        assert entry["confusion_matrix_plot"] == f"confusion_matrix_{short_name}.png"
+        assert not Path(entry["checkpoint"]).is_absolute()
+        assert not Path(entry["confusion_matrix_plot"]).is_absolute()
+        assert "/" not in entry["checkpoint"] and "\\" not in entry["checkpoint"]
+        assert "/" not in entry["confusion_matrix_plot"] and "\\" not in entry["confusion_matrix_plot"]
+        assert "/content/" not in entry["checkpoint"]
+        assert "/content/" not in entry["confusion_matrix_plot"]
+
+        cm_plot = output_dir / "reports" / entry["confusion_matrix_plot"]
         assert cm_plot.exists()
+        assert summary["confusion_matrix_plots"][short_name] == cm_plot
         with Image.open(cm_plot) as img:
             assert img.format == "PNG"
             assert img.width > 0 and img.height > 0
@@ -328,6 +338,46 @@ def test_evaluate_raises_when_checkpoints_missing(phase3_bundle, tmp_path: Path)
             dataset_source=phase3_bundle["dataset_source"],
             splits_dir=phase3_bundle["splits_dir"],
             checkpoints=[tmp_path / "missing.pt"],
+            output_dir=tmp_path / "out",
+            device="cpu",
+        )
+
+    with pytest.raises(ValueError, match="models.*checkpoints|checkpoints.*models|both"):
+        evaluate_models(
+            phase3_bundle["dataset_config"],
+            dataset_source=phase3_bundle["dataset_source"],
+            splits_dir=phase3_bundle["splits_dir"],
+            checkpoints_dir=phase3_bundle["checkpoints_dir"],
+            models=["convnext_small"],
+            checkpoints=[phase3_bundle["checkpoints_dir"] / "convnext_small_inference.pt"],
+            output_dir=tmp_path / "out",
+            device="cpu",
+        )
+
+    bad_splits = tmp_path / "bad-splits"
+    bad_splits.mkdir()
+    with (bad_splits / "test.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=["sample_id", "source_split", "source_index", "label", "label_name"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "sample_id": "bad:0",
+                "source_split": next(iter(phase3_bundle["dataset_source"])),
+                "source_index": 0,
+                "label": 0,
+                "label_name": "fake",
+            }
+        )
+    with pytest.raises(ValueError, match="label_name"):
+        evaluate_models(
+            phase3_bundle["dataset_config"],
+            dataset_source=phase3_bundle["dataset_source"],
+            splits_dir=bad_splits,
+            checkpoints_dir=phase3_bundle["checkpoints_dir"],
+            models=["convnext_small"],
             output_dir=tmp_path / "out",
             device="cpu",
         )
