@@ -1,0 +1,847 @@
+{
+  "phase": 1,
+  "generated_at": "2026-12-13T20:22:46.394256+00:00",
+  "dataset": {
+    "hf_dataset_id": "Hemg/deepfake-and-real-images",
+    "source_kind": "huggingface",
+    "image_size": 256,
+    "seed": 42,
+    "split_fractions": {
+      "train": 0.8,
+      "val": 0.1,
+      "test": 0.1
+    },
+    "dedup": {
+      "md5": true,
+      "phash": true,
+      "hash_size": 8,
+      "hamming_threshold": 4
+    },
+    "max_samples": null,
+    "cache_dir": "/content/cache"
+  },
+  "label_mapping": {
+    "real": 0,
+    "fake": 1
+  },
+  "source_label_names": {
+    "train": [
+      "Fake",
+      "Real"
+    ]
+  },
+  "raw": {
+    "total": 190335,
+    "per_source_split": {
+      "train": 190335
+    },
+    "per_class": {
+      "real": 95201,
+      "fake": 95134
+    }
+  },
+  "filtering": {
+    "corrupted": {
+      "count": 0,
+      "samples": []
+    },
+    "invalid_mode": {
+      "count": 0,
+      "modes_seen": {},
+      "samples": []
+    },
+    "valid": {
+      "total": 190335,
+      "per_class": {
+        "real": 95201,
+        "fake": 95134
+      }
+    }
+  },
+  "deduplication": {
+    "exact_md5": {
+      "duplicates_removed": 17135,
+      "unique": 173200,
+      "groups_total": 17135,
+      "cross_class_conflicts": 0,
+      "groups": [
+        {
+          "key": "914158c78e7b748bf724dc0a78e342b3",
+          "kept": "train:12735",
+          "removed": [
+            "train:12736"
+          ]
+        },
+        {
+          "key": "9813c3cf9d740a242af58508d2957bd3",
+          "kept": "train:25388",
+          "removed": [
+            "train:25389"
+          ]
+        },
+        {
+          "key": "d015583da11956b35bea684f82fb2b72",
+          "kept": "train:46594",
+          "removed": [
+            "train:46595"
+          ]
+        },
+        {
+          "key": "f585e7e1b0365be2383332a07385983b",
+          "kept": "train:47434",
+          "removed": [
+            "train:47435"
+          ]
+        },
+        {
+          "key": "68ad2b7d94d233505d497ac091bc9242",
+          "kept": "train:73883",
+          "removed": [
+            "train:73885"
+          ]
+        },
+        {
+          "key": "84e16a247151ca1fb4db0ea89848584c",
+          "kept": "train:83908",
+          "removed": [
+            "train:89309"
+          ]
+        },
+        {
+          "key": "b61986c11cec3fc5cd24fae9ddff0735",
+          "kept": "train:84019",
+          "removed": [
+            "train:89310"
+          ]
+        },
+        {
+          "key": "18dfcfd3ad095525b413d0054083901a",
+          "kept": "train:84130",
+          "removed": [
+            "train:89311"
+          ]
+        },
+        {
+          "key": "867af762fc2ad3853276bb86c34cdaca",
+          "kept": "train:84242",
+          "removed": [
+            "train:89312"
+          ]
+        },
+        {
+          "key": "107d224709cdcf056a7e56b7d2b0008f",
+          "kept": "train:84353",
+          "removed": [
+            "train:89313"
+          ]
+        },
+        {
+          "key": "b7b9061df45ff385a78034c331c20a01",
+          "kept": "train:87241",
+          "removed": [
+            "train:89382"
+          ]
+        },
+        {
+          "key": "985ef351c5fc3be850b4d8071d5a096a",
+          "kept": "train:88463",
+          "removed": [
+            "train:89447"
+          ]
+        },
+        {
+          "key": "3ec6dad2e63c7dff3e4324c3edfec816",
+          "kept": "train:88574",
+          "removed": [
+            "train:89448"
+          ]
+        },
+        {
+          "key": "ecf387c69e954c8b323aa44193506af8",
+          "kept": "train:88686",
+          "removed": [
+            "train:89449"
+          ]
+        },
+        {
+          "key": "e15b201f7320c12347236644de7429f6",
+          "kept": "train:88797",
+          "removed": [
+            "train:89450"
+          ]
+        },
+        {
+          "key": "736fd2d2302367c1989870d18e075c7f",
+          "kept": "train:88908",
+          "removed": [
+            "train:89451"
+          ]
+        },
+        {
+          "key": "0d24bcc483a07f4efce0872613fe6279",
+          "kept": "train:80912",
+          "removed": [
+            "train:90938"
+          ]
+        },
+        {
+          "key": "d21477d0ce30f550670eea96005ae418",
+          "kept": "train:80955",
+          "removed": [
+            "train:91003"
+          ]
+        },
+        {
+          "key": "484e0bc0aba66d06359d0444eaef8274",
+          "kept": "train:80997",
+          "removed": [
+            "train:91051"
+          ]
+        },
+        {
+          "key": "ade947b55a42081a3d6cb543e0c32f18",
+          "kept": "train:80999",
+          "removed": [
+            "train:91052"
+          ]
+        },
+        {
+          "key": "5d2be5dbf0bb6ce47d86946c2bd84587",
+          "kept": "train:81001",
+          "removed": [
+            "train:91055"
+          ]
+        },
+        {
+          "key": "4c97e595af130527afccf7e1e85c0e32",
+          "kept": "train:81017",
+          "removed": [
+            "train:91091"
+          ]
+        },
+        {
+          "key": "1903fe4c406a4be3d99d40015022f761",
+          "kept": "train:81018",
+          "removed": [
+            "train:91092"
+          ]
+        },
+        {
+          "key": "72ff49373df6a6275af12fef098b4c57",
+          "kept": "train:81019",
+          "removed": [
+            "train:91093"
+          ]
+        },
+        {
+          "key": "fb5afc5cd154485ce31a4bb43c6024a1",
+          "kept": "train:81022",
+          "removed": [
+            "train:91094"
+          ]
+        },
+        {
+          "key": "c768904dd6f8174403a172211b41a7f5",
+          "kept": "train:81023",
+          "removed": [
+            "train:91095"
+          ]
+        },
+        {
+          "key": "0a6d33a6bea749f8efba4367fef0385b",
+          "kept": "train:81025",
+          "removed": [
+            "train:91098"
+          ]
+        },
+        {
+          "key": "8e15dc67e91fa778243fa52a38359650",
+          "kept": "train:81027",
+          "removed": [
+            "train:91101"
+          ]
+        },
+        {
+          "key": "0ceb1874dc79330bc6973a1a0eca6dda",
+          "kept": "train:81031",
+          "removed": [
+            "train:91106"
+          ]
+        },
+        {
+          "key": "80c790eab6212dca87be4b9a44cbed9a",
+          "kept": "train:81068",
+          "removed": [
+            "train:91120"
+          ]
+        },
+        {
+          "key": "fcdbd6db720846e6eaa50ef0a41f974e",
+          "kept": "train:81078",
+          "removed": [
+            "train:91124"
+          ]
+        },
+        {
+          "key": "2d9ff0bb40dcc56ed0a19af6d46fc407",
+          "kept": "train:81086",
+          "removed": [
+            "train:91134"
+          ]
+        },
+        {
+          "key": "f2804ba3ae36b532fa64c1bef7dad881",
+          "kept": "train:81117",
+          "removed": [
+            "train:91185"
+          ]
+        },
+        {
+          "key": "73d012fab1b8a2ee27be930e26576a51",
+          "kept": "train:81152",
+          "removed": [
+            "train:91234"
+          ]
+        },
+        {
+          "key": "4c31d2bc001b807241f57a7634b92f81",
+          "kept": "train:81167",
+          "removed": [
+            "train:91247"
+          ]
+        },
+        {
+          "key": "e5c2e62dd4fa3dab425e20c34a847184",
+          "kept": "train:81172",
+          "removed": [
+            "train:91251"
+          ]
+        },
+        {
+          "key": "a1dffee704d2d1468df7fa4dac05df3c",
+          "kept": "train:81174",
+          "removed": [
+            "train:91255"
+          ]
+        },
+        {
+          "key": "be63ee22f6958d2cef612cfcc0188640",
+          "kept": "train:81175",
+          "removed": [
+            "train:91256"
+          ]
+        },
+        {
+          "key": "5cf9a2042a6639fe5d324551abab70f7",
+          "kept": "train:81217",
+          "removed": [
+            "train:91279"
+          ]
+        },
+        {
+          "key": "11e6dc8f048663c5037f20bc3a903987",
+          "kept": "train:81218",
+          "removed": [
+            "train:91280"
+          ]
+        },
+        {
+          "key": "ab2da800a88bd0f8af23750bdc264398",
+          "kept": "train:81246",
+          "removed": [
+            "train:91323"
+          ]
+        },
+        {
+          "key": "169775fab295cf898ac0821cc192ebd9",
+          "kept": "train:81253",
+          "removed": [
+            "train:91361"
+          ]
+        },
+        {
+          "key": "e1fb3e992b294f16c0e9df5c0f611ade",
+          "kept": "train:81256",
+          "removed": [
+            "train:91378"
+          ]
+        },
+        {
+          "key": "1ada71b8655746ff808d738798e5d61c",
+          "kept": "train:81278",
+          "removed": [
+            "train:91381"
+          ]
+        },
+        {
+          "key": "87c493b07fa0fe67c67c2445af47578d",
+          "kept": "train:81279",
+          "removed": [
+            "train:91383"
+          ]
+        },
+        {
+          "key": "ab85c5948871ffaf3d53da74ed47f6bd",
+          "kept": "train:81346",
+          "removed": [
+            "train:91544"
+          ]
+        },
+        {
+          "key": "cbe64e7db5dcd9d54295109c8fe529ad",
+          "kept": "train:81397",
+          "removed": [
+            "train:91643"
+          ]
+        },
+        {
+          "key": "1d132704b7b513b480cd6fdda017362a",
+          "kept": "train:81399",
+          "removed": [
+            "train:91645"
+          ]
+        },
+        {
+          "key": "b9ba25df1ac89dfba6bd4a1bdca1968f",
+          "kept": "train:81491",
+          "removed": [
+            "train:91690"
+          ]
+        },
+        {
+          "key": "149bd3e6a68bbf30dfd133743a89699f",
+          "kept": "train:81504",
+          "removed": [
+            "train:91696"
+          ]
+        }
+      ]
+    },
+    "near_phash": {
+      "hash_size": 8,
+      "hamming_threshold": 4,
+      "bands": 5,
+      "duplicates_removed": 14498,
+      "unique": 158702,
+      "groups_total": 14213,
+      "cross_class_conflicts": 2846,
+      "groups": [
+        {
+          "key": "dae623d99bcc8c0c",
+          "kept": "train:480",
+          "removed": [
+            "train:1657",
+            "train:170173"
+          ]
+        },
+        {
+          "key": "c040ef69c1f63f07",
+          "kept": "train:1896",
+          "removed": [
+            "train:1916"
+          ]
+        },
+        {
+          "key": "9de4f682ca85cc66",
+          "kept": "train:946",
+          "removed": [
+            "train:2002",
+            "train:165762"
+          ]
+        },
+        {
+          "key": "d00eb5f20bb7d8c8",
+          "kept": "train:1558",
+          "removed": [
+            "train:2469",
+            "train:169873"
+          ]
+        },
+        {
+          "key": "da1f217ce261ef80",
+          "kept": "train:1893",
+          "removed": [
+            "train:2646",
+            "train:158383"
+          ]
+        },
+        {
+          "key": "8415f8fd1730f874",
+          "kept": "train:10",
+          "removed": [
+            "train:2694"
+          ]
+        },
+        {
+          "key": "df8d795827306263",
+          "kept": "train:22",
+          "removed": [
+            "train:2704"
+          ]
+        },
+        {
+          "key": "aafb9df048b46825",
+          "kept": "train:40",
+          "removed": [
+            "train:2723"
+          ]
+        },
+        {
+          "key": "fa7ab0f853a16825",
+          "kept": "train:41",
+          "removed": [
+            "train:2725"
+          ]
+        },
+        {
+          "key": "8b8b7d0df460f125",
+          "kept": "train:56",
+          "removed": [
+            "train:2732"
+          ]
+        },
+        {
+          "key": "8f9b3034e376e622",
+          "kept": "train:61",
+          "removed": [
+            "train:2734"
+          ]
+        },
+        {
+          "key": "8f0f6458d27a7994",
+          "kept": "train:90",
+          "removed": [
+            "train:2752"
+          ]
+        },
+        {
+          "key": "9fcd6b38287691a8",
+          "kept": "train:117",
+          "removed": [
+            "train:2778"
+          ]
+        },
+        {
+          "key": "cb18755d07754963",
+          "kept": "train:124",
+          "removed": [
+            "train:2797"
+          ]
+        },
+        {
+          "key": "834f7d28bc703c27",
+          "kept": "train:126",
+          "removed": [
+            "train:2798"
+          ]
+        },
+        {
+          "key": "da4b2b7333233067",
+          "kept": "train:137",
+          "removed": [
+            "train:2806"
+          ]
+        },
+        {
+          "key": "de1c5a706a722877",
+          "kept": "train:142",
+          "removed": [
+            "train:2808"
+          ]
+        },
+        {
+          "key": "a525d232e5d2b6c5",
+          "kept": "train:1910",
+          "removed": [
+            "train:2813"
+          ]
+        },
+        {
+          "key": "a5a8354b6ee5521b",
+          "kept": "train:205",
+          "removed": [
+            "train:2900",
+            "train:159836"
+          ]
+        },
+        {
+          "key": "9aa5b39a6b2d24d4",
+          "kept": "train:206",
+          "removed": [
+            "train:2901",
+            "train:159837"
+          ]
+        },
+        {
+          "key": "ac35256a77c118ed",
+          "kept": "train:207",
+          "removed": [
+            "train:2906"
+          ]
+        },
+        {
+          "key": "d996f7849f380962",
+          "kept": "train:217",
+          "removed": [
+            "train:2920"
+          ]
+        },
+        {
+          "key": "adf00bf24387d98c",
+          "kept": "train:219",
+          "removed": [
+            "train:2928"
+          ]
+        },
+        {
+          "key": "fbf62456272ba2a0",
+          "kept": "train:239",
+          "removed": [
+            "train:2951"
+          ]
+        },
+        {
+          "key": "a4b18776ca8e95c9",
+          "kept": "train:240",
+          "removed": [
+            "train:2952"
+          ]
+        },
+        {
+          "key": "ffda40e442658a5b",
+          "kept": "train:243",
+          "removed": [
+            "train:2958"
+          ]
+        },
+        {
+          "key": "afb44aa08bcdd88d",
+          "kept": "train:244",
+          "removed": [
+            "train:2959"
+          ]
+        },
+        {
+          "key": "8de0f2978659c8ab",
+          "kept": "train:245",
+          "removed": [
+            "train:2960"
+          ]
+        },
+        {
+          "key": "9f9ff800a76106ce",
+          "kept": "train:296",
+          "removed": [
+            "train:3021"
+          ]
+        },
+        {
+          "key": "d8f42f2562f8698a",
+          "kept": "train:318",
+          "removed": [
+            "train:3054"
+          ]
+        },
+        {
+          "key": "dcb72431da5dcc84",
+          "kept": "train:319",
+          "removed": [
+            "train:3055"
+          ]
+        },
+        {
+          "key": "997662a156b89d5a",
+          "kept": "train:320",
+          "removed": [
+            "train:3056"
+          ]
+        },
+        {
+          "key": "adb443827683bdd2",
+          "kept": "train:1944",
+          "removed": [
+            "train:3057"
+          ]
+        },
+        {
+          "key": "c9666667c3c818dd",
+          "kept": "train:349",
+          "removed": [
+            "train:3074"
+          ]
+        },
+        {
+          "key": "9a84697621329fde",
+          "kept": "train:372",
+          "removed": [
+            "train:3092"
+          ]
+        },
+        {
+          "key": "bdf0d5608d95b292",
+          "kept": "train:1949",
+          "removed": [
+            "train:3124"
+          ]
+        },
+        {
+          "key": "adf03247838fd89c",
+          "kept": "train:460",
+          "removed": [
+            "train:3183"
+          ]
+        },
+        {
+          "key": "893b778495492de3",
+          "kept": "train:479",
+          "removed": [
+            "train:3214"
+          ]
+        },
+        {
+          "key": "cf38677603c6988d",
+          "kept": "train:481",
+          "removed": [
+            "train:3215"
+          ]
+        },
+        {
+          "key": "b9b40ff14bb14827",
+          "kept": "train:1971",
+          "removed": [
+            "train:3235"
+          ]
+        },
+        {
+          "key": "c60d3bf09487c27b",
+          "kept": "train:574",
+          "removed": [
+            "train:3340"
+          ]
+        },
+        {
+          "key": "e963263e561789a3",
+          "kept": "train:575",
+          "removed": [
+            "train:3341"
+          ]
+        },
+        {
+          "key": "fde02488dcddc0b9",
+          "kept": "train:576",
+          "removed": [
+            "train:3342"
+          ]
+        },
+        {
+          "key": "d803270ee6fc919e",
+          "kept": "train:577",
+          "removed": [
+            "train:3343"
+          ]
+        },
+        {
+          "key": "ca1bdcf0a94ef0e0",
+          "kept": "train:593",
+          "removed": [
+            "train:3357"
+          ]
+        },
+        {
+          "key": "9c5e2c66f6625295",
+          "kept": "train:611",
+          "removed": [
+            "train:3374"
+          ]
+        },
+        {
+          "key": "a92485f0d2d3b25f",
+          "kept": "train:1981",
+          "removed": [
+            "train:3380"
+          ]
+        },
+        {
+          "key": "feb61439cd89c819",
+          "kept": "train:1995",
+          "removed": [
+            "train:3424"
+          ]
+        },
+        {
+          "key": "a7e0f895975542ca",
+          "kept": "train:1996",
+          "removed": [
+            "train:3435"
+          ]
+        },
+        {
+          "key": "949071bf6bcf488c",
+          "kept": "train:1997",
+          "removed": [
+            "train:3447"
+          ]
+        }
+      ]
+    },
+    "total_removed": 31633
+  },
+  "class_balance": {
+    "post_dedup_total": 158702,
+    "per_class": {
+      "real": 66685,
+      "fake": 92017
+    },
+    "proportions": {
+      "real": 0.42019004171339996,
+      "fake": 0.5798099582866001
+    }
+  },
+  "splits": {
+    "train": {
+      "count": 126964,
+      "proportions": 0.8000151226827639,
+      "per_class": {
+        "real": 53349,
+        "fake": 73615
+      },
+      "per_class_proportions": {
+        "real": 0.4201899751110551,
+        "fake": 0.579810024888945
+      },
+      "manifest": "splits/train.csv"
+    },
+    "val": {
+      "count": 15869,
+      "proportions": 0.09999243865861804,
+      "per_class": {
+        "real": 6668,
+        "fake": 9201
+      },
+      "per_class_proportions": {
+        "real": 0.42019030814796143,
+        "fake": 0.5798096918520386
+      },
+      "manifest": "splits/val.csv"
+    },
+    "test": {
+      "count": 15869,
+      "proportions": 0.09999243865861804,
+      "per_class": {
+        "real": 6668,
+        "fake": 9201
+      },
+      "per_class_proportions": {
+        "real": 0.42019030814796143,
+        "fake": 0.5798096918520386
+      },
+      "manifest": "splits/test.csv"
+    }
+  },
+  "leakage_check": {
+    "exact_md5_cross_split": 0,
+    "near_phash_cross_split": 0,
+    "near_phash_pairs": [],
+    "passed": true
+  }
+}
