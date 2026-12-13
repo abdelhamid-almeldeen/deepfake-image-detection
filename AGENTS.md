@@ -31,3 +31,17 @@ Do **not** change these model identifiers or input dimensions without explicit u
 - In multi-model comparisons on MacBook M2 (8GB Unified RAM), load/run models **sequentially** (single-model cache), never keep all 3 active with backward graphs simultaneously.
 - After every XAI pass, remove all forward/backward hooks, clear gradients/tensors, and call `gc.collect()` + `torch.mps.empty_cache()` (when MPS is available).
 - For production/defense serving, serve built React (`frontend/dist/`) statically from FastAPI on `http://localhost:8000` so Node.js is not running during the demo.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues (`abdelhamid-almeldeen/deepfake-image-detection`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root, created lazily). See `docs/agents/domain.md`.
