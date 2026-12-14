@@ -75,7 +75,7 @@ def test_gradcam_generates_valid_256_heatmaps_and_cleans_up(built_models, short_
     assert result.heatmap.dtype == np.float32
     assert np.isfinite(result.heatmap).all()
     assert float(result.heatmap.min()) >= 0.0
-    assert float(result.heatmap.max()) <= 1.0
+    assert 0.0 < float(result.heatmap.max()) <= 1.0
 
     for rendered in (result.heatmap_image, result.overlay_image):
         assert isinstance(rendered, Image.Image)
@@ -109,7 +109,7 @@ def test_swin_attention_succeeds_for_swinv2_and_rejects_cnns(built_models):
     assert result.heatmap.dtype == np.float32
     assert np.isfinite(result.heatmap).all()
     assert float(result.heatmap.min()) >= 0.0
-    assert float(result.heatmap.max()) <= 1.0
+    assert 0.0 < float(result.heatmap.max()) <= 1.0
     assert result.overlay_image.mode == "RGB"
     assert result.overlay_image.size == (256, 256)
     assert count_registered_hooks(swin) == 0
@@ -195,6 +195,8 @@ def test_cleanup_memory_invokes_mps_empty_cache_when_available(monkeypatch):
 
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     cleanup_memory()
+    if hasattr(torch, "mps"):
+        assert mps_calls["count"] == 1
 
 
 def test_normalize_heatmap_handles_uniform_and_invalid_inputs():
@@ -226,11 +228,13 @@ def test_repeated_xai_invocations_keep_zero_hooks_and_bounded_memory(built_model
     with track_peak_ram() as snapshot:
         for step in range(5):
             cam_res = generate_gradcam(swin, image, target_class=step % 2)
+            snapshot.sample()
             assert count_registered_hooks(swin) == 0
             _assert_all_grads_cleared(swin)
             assert cam_res.peak_ram_mb > 0.0
 
             attn_res = generate_swin_attention(swin, image)
+            snapshot.sample()
             assert count_registered_hooks(swin) == 0
             _assert_all_grads_cleared(swin)
             assert attn_res.peak_ram_mb > 0.0
@@ -240,3 +244,41 @@ def test_repeated_xai_invocations_keep_zero_hooks_and_bounded_memory(built_model
 
     clear_model_gradients(swin)
     _assert_all_grads_cleared(swin)
+
+
+def test_xai_edge_cases_target_validation_training_state_device_and_resize(built_models):
+    convnext = built_models["convnext_small"]
+    swin = built_models["swinv2_small"]
+    image = _synthetic_pil_image(seed=55)
+    non_256_image = _synthetic_pil_image(seed=56, size=(320, 180))
+
+    with pytest.raises(ValueError, match="target_class"):
+        generate_gradcam(convnext, image, target_class=True)
+
+    with pytest.raises(ValueError, match="device"):
+        generate_gradcam(convnext, image, device="meta")
+
+    with pytest.raises(ValueError, match="device"):
+        generate_swin_attention(swin, image, device="meta")
+
+    convnext.train()
+    try:
+        res_cam = generate_gradcam(convnext, non_256_image)
+        assert convnext.training is True
+    finally:
+        convnext.eval()
+
+    assert res_cam.heatmap.shape == (256, 256)
+    assert res_cam.overlay_image.size == (256, 256)
+    assert count_registered_hooks(convnext) == 0
+
+    swin.train()
+    try:
+        res_attn = generate_swin_attention(swin, non_256_image)
+        assert swin.training is True
+    finally:
+        swin.eval()
+
+    assert res_attn.heatmap.shape == (256, 256)
+    assert res_attn.overlay_image.size == (256, 256)
+    assert count_registered_hooks(swin) == 0

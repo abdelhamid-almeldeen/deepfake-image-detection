@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 from PIL import Image
 
-from src.models import factory
+from src.models import factory, swinv2
 from src.xai.memory_utils import (
     XAIResult,
     build_prediction_summary,
@@ -97,9 +97,10 @@ def generate_swin_attention(
             f"SwinV2 attention maps are only supported for 'swinv2_small', got {short_name!r}."
         )
 
-    final_block = model.layers[-1].blocks[-1]
-    attn_module = getattr(final_block.attn, "attn_drop", None) or final_block.attn.softmax
+    attn_module = swinv2.get_attention_module(model)
+    window_size, input_resolution = swinv2.get_attention_geometry(model)
 
+    was_training = model.training
     model.eval()
     clear_model_gradients(model)
 
@@ -129,6 +130,7 @@ def generate_swin_attention(
             )
             with torch.no_grad():
                 logits = model(prepared)
+                mem.sample()
                 predicted_class, probabilities = build_prediction_summary(logits)
 
             if not captured_attention:
@@ -138,8 +140,8 @@ def generate_swin_attention(
 
             spatial_grid = _project_window_attention_to_grid(
                 captured_attention[-1],
-                window_size=getattr(final_block, "window_size", None),
-                input_resolution=getattr(final_block, "input_resolution", None),
+                window_size=window_size,
+                input_resolution=input_resolution,
             )
             heatmap = normalize_heatmap(
                 spatial_grid,
@@ -156,6 +158,7 @@ def generate_swin_attention(
             captured_attention.clear()
             del prepared, logits
             clear_model_gradients(model)
+            model.train(was_training)
             cleanup_memory()
 
     latency_ms = float((time.perf_counter() - started) * 1000.0)

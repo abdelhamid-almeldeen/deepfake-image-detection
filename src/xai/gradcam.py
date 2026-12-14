@@ -34,13 +34,18 @@ def generate_gradcam(
 ) -> XAIResult:
     """Compute an on-demand ``256x256`` Grad-CAM explanation with full cleanup."""
 
-    if target_class is not None and int(target_class) not in (0, 1):
+    if target_class is not None and (
+        isinstance(target_class, bool)
+        or not isinstance(target_class, int)
+        or target_class not in (0, 1)
+    ):
         raise ValueError(f"target_class must be 0 ('real'), 1 ('fake'), or None; got {target_class!r}.")
 
     short_name = factory.get_short_name(model)
     target_layer = factory.get_target_layer(model)
     reshape_transform = factory.get_reshape_transform(model)
 
+    was_training = model.training
     model.eval()
     clear_model_gradients(model)
 
@@ -88,6 +93,7 @@ def generate_gradcam(
                 )
                 score = logits[0, resolved_target]
                 score.backward()
+                mem.sample()
 
             if not activations:
                 raise RuntimeError(
@@ -128,6 +134,7 @@ def generate_gradcam(
             gradients.clear()
             del prepared, tensor_input, logits, score, act_map, grad_map, weights, cam
             clear_model_gradients(model)
+            model.train(was_training)
             cleanup_memory()
 
     latency_ms = float((time.perf_counter() - started) * 1000.0)

@@ -17,8 +17,7 @@ import torch
 import torch.nn as nn
 from PIL import Image
 
-from src.data.hf_loader import standardize_image
-from src.data.transforms import build_eval_transform
+from src.data.transforms import EnsureRGBSize, build_eval_transform
 from src.models import factory
 
 _HOOK_ATTRIBUTES = (
@@ -141,11 +140,23 @@ def infer_model_device(
 ) -> torch.device:
     """Resolve explicit target device or infer it from the model's parameters."""
 
-    if device is not None:
-        return torch.device(device)
+    param_device: torch.device | None = None
     for param in model.parameters():
-        return param.device
-    return torch.device("cpu")  # pragma: no cover - fallback for parameterless models
+        param_device = param.device
+        break
+
+    if device is None:
+        return param_device if param_device is not None else torch.device("cpu")
+
+    requested = torch.device(device)
+    if param_device is not None and (
+        requested.type != param_device.type
+        or (requested.index is not None and requested.index != param_device.index)
+    ):
+        raise ValueError(
+            f"Requested device {requested} does not match model parameter device {param_device}."
+        )
+    return requested
 
 
 def prepare_input_tensor(
@@ -253,7 +264,7 @@ def render_heatmap_overlay(
     rgb_colored = cv2.cvtColor(bgr_colored, cv2.COLOR_BGR2RGB)
     colorized_image = Image.fromarray(rgb_colored, mode="RGB")
 
-    base_rgb = standardize_image(original_image, image_size=factory.IMAGE_SIZE)
+    base_rgb = EnsureRGBSize(factory.IMAGE_SIZE)(original_image)
     overlay_image = Image.blend(base_rgb, colorized_image, alpha=alpha_val)
     return colorized_image, overlay_image
 
