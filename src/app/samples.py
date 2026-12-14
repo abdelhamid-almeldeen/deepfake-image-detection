@@ -80,6 +80,35 @@ def _read_index_payload(samples_dir: Path) -> dict[str, Any] | None:
     return payload
 
 
+def _parse_binary_label(entry: dict[str, Any]) -> tuple[int, str]:
+    raw_label = entry.get("label", 0)
+    if isinstance(raw_label, bool):
+        raise ValueError("Boolean label is invalid.")
+    label_int = int(raw_label)
+    if label_int not in (0, 1):
+        raise ValueError(f"Invalid binary label {label_int!r}.")
+
+    expected_label_name = factory.CLASS_NAMES[label_int]
+    raw_label_name = entry.get("label_name")
+    if raw_label_name is None or raw_label_name == "":
+        return label_int, expected_label_name
+    if not isinstance(raw_label_name, str) or raw_label_name != expected_label_name:
+        raise ValueError(
+            f"Mismatched label_name {raw_label_name!r} for label {label_int}."
+        )
+    return label_int, raw_label_name
+
+
+def _parse_positive_int(raw_value: Any, *, default: int, field_name: str) -> int:
+    value = default if raw_value is None else raw_value
+    if isinstance(value, bool):
+        raise ValueError(f"Boolean {field_name} is invalid.")
+    parsed = int(value)
+    if parsed <= 0:
+        raise ValueError(f"Non-positive {field_name}: {parsed}.")
+    return parsed
+
+
 def load_samples_catalog(samples_dir: Path) -> SamplesResponse:
     """Return curated sample metadata from ``samples_dir/index.json``, or empty list."""
 
@@ -87,10 +116,13 @@ def load_samples_catalog(samples_dir: Path) -> SamplesResponse:
     if payload is None:
         return SamplesResponse(generated_at=None, count=0, samples=[])
 
+    raw_generated_at = payload.get("generated_at")
+    generated_at = raw_generated_at if isinstance(raw_generated_at, str) else None
+
     raw_samples = payload.get("samples", [])
     if not isinstance(raw_samples, list) or len(raw_samples) == 0:
         return SamplesResponse(
-            generated_at=payload.get("generated_at"),
+            generated_at=generated_at,
             count=0,
             samples=[],
         )
@@ -106,33 +138,17 @@ def load_samples_catalog(samples_dir: Path) -> SamplesResponse:
         try:
             clean_id = validate_sample_id(raw_id)
             _resolve_contained_path(samples_dir, raw_filename)
-
-            raw_label = entry.get("label", 0)
-            if isinstance(raw_label, bool):
-                raise ValueError("Boolean label is invalid.")
-            label_int = int(raw_label)
-            if label_int not in (0, 1):
-                raise ValueError(f"Invalid binary label {label_int!r}.")
-
-            expected_label_name = factory.CLASS_NAMES[label_int]
-            raw_label_name = entry.get("label_name")
-            if raw_label_name is None or raw_label_name == "":
-                label_name = expected_label_name
-            else:
-                if not isinstance(raw_label_name, str) or raw_label_name != expected_label_name:
-                    raise ValueError(
-                        f"Mismatched label_name {raw_label_name!r} for label {label_int}."
-                    )
-                label_name = raw_label_name
-
-            raw_width = entry.get("width", factory.IMAGE_SIZE)
-            raw_height = entry.get("height", factory.IMAGE_SIZE)
-            if isinstance(raw_width, bool) or isinstance(raw_height, bool):
-                raise ValueError("Boolean dimensions are invalid.")
-            width = int(raw_width)
-            height = int(raw_height)
-            if width <= 0 or height <= 0:
-                raise ValueError(f"Non-positive sample dimensions: {width}x{height}.")
+            label_int, label_name = _parse_binary_label(entry)
+            width = _parse_positive_int(
+                entry.get("width"),
+                default=factory.IMAGE_SIZE,
+                field_name="width",
+            )
+            height = _parse_positive_int(
+                entry.get("height"),
+                default=factory.IMAGE_SIZE,
+                field_name="height",
+            )
 
             raw_predictions = entry.get("predictions")
             if raw_predictions is None:
@@ -142,17 +158,19 @@ def load_samples_catalog(samples_dir: Path) -> SamplesResponse:
             else:
                 raise ValueError("Sample predictions field must be a mapping.")
 
+            raw_sample_id = entry.get("sample_id")
+            raw_category = entry.get("category")
             items.append(
                 SampleItemSchema(
                     id=clean_id,
-                    sample_id=entry.get("sample_id"),
+                    sample_id=raw_sample_id if isinstance(raw_sample_id, str) else None,
                     label=label_int,
                     label_name=label_name,  # type: ignore[arg-type]
                     filename=raw_filename,
                     image_url=f"/api/samples/{clean_id}/image",
                     width=width,
                     height=height,
-                    category=entry.get("category"),
+                    category=raw_category if isinstance(raw_category, str) else None,
                     predictions=predictions,
                 )
             )
@@ -160,7 +178,7 @@ def load_samples_catalog(samples_dir: Path) -> SamplesResponse:
             continue
 
     return SamplesResponse(
-        generated_at=payload.get("generated_at"),
+        generated_at=generated_at,
         count=len(items),
         samples=items,
     )
@@ -178,7 +196,15 @@ def resolve_sample_image_path(samples_dir: Path, sample_id: str) -> Path:
             message=f"Curated sample {clean_id!r} was not found.",
         )
 
-    for entry in payload.get("samples", []):
+    raw_samples = payload.get("samples", [])
+    if not isinstance(raw_samples, list):
+        raise ServiceError(
+            status_code=404,
+            error="sample_not_found",
+            message=f"Curated sample {clean_id!r} was not found.",
+        )
+
+    for entry in raw_samples:
         if isinstance(entry, dict) and entry.get("id") == clean_id:
             filename = entry.get("filename")
             if not isinstance(filename, str):
