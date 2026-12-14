@@ -42,9 +42,29 @@ export async function fetchHealth() {
   return response.json();
 }
 
-export async function runPrediction({ file, model, xai, alpha = 0.45 }) {
+export async function fetchSamples() {
+  let response;
+  try {
+    response = await fetch("/api/samples");
+  } catch (err) {
+    throw new ApiError(
+      `Unable to load curated samples (/api/samples): ${err?.message || "network error"}.`,
+      { code: "network_error" }
+    );
+  }
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return response.json();
+}
+
+export async function runPrediction({ file = null, sampleId = null, model, xai, alpha = 0.45 }) {
   const formData = new FormData();
-  formData.append("file", file);
+  if (file) {
+    formData.append("file", file);
+  } else if (sampleId) {
+    formData.append("sample_id", sampleId);
+  }
   formData.append("model", model);
   formData.append("xai", xai);
   formData.append("alpha", String(alpha));
