@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from src.app.inference_service import ServiceError
+from src.app.path_utils import resolve_contained_file, validate_single_segment_name
 from src.app.schemas import SampleItemSchema, SamplesResponse
 from src.models import factory
 
@@ -17,46 +18,24 @@ _SAFE_SAMPLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 def validate_sample_id(sample_id: str) -> str:
     """Validate that ``sample_id`` is a clean single-segment identifier without traversal."""
 
-    normalized = str(sample_id).strip()
-    if (
-        not normalized
-        or ".." in normalized
-        or "/" in normalized
-        or "\\" in normalized
-        or "\x00" in normalized
-        or not _SAFE_SAMPLE_ID_RE.match(normalized)
-    ):
-        raise ServiceError(
-            status_code=400,
-            error="invalid_sample_id",
-            message=f"Unsafe or invalid sample identifier: {sample_id!r}.",
-        )
-    return normalized
+    return validate_single_segment_name(
+        sample_id,
+        pattern=_SAFE_SAMPLE_ID_RE,
+        error_code="invalid_sample_id",
+        message_prefix="Unsafe or invalid sample identifier",
+    )
 
 
 def _resolve_contained_path(samples_dir: Path, filename: str) -> Path:
-    samples_root = samples_dir.resolve()
-    rel = str(filename).strip()
-    if not rel or "\x00" in rel or "\\" in rel or Path(rel).is_absolute():
-        raise ServiceError(
-            status_code=400,
-            error="invalid_sample_path",
-            message=f"Unsafe sample image filename: {filename!r}.",
-        )
-    candidate = (samples_root / rel).resolve()
-    if candidate == samples_root or not candidate.is_relative_to(samples_root):
-        raise ServiceError(
-            status_code=400,
-            error="invalid_sample_path",
-            message="Sample image path resolves outside the curated samples directory.",
-        )
-    if not candidate.is_file():
-        raise ServiceError(
-            status_code=404,
-            error="sample_image_missing",
-            message=f"Curated sample image {rel!r} was not found on disk.",
-        )
-    return candidate
+    return resolve_contained_file(
+        samples_dir,
+        filename,
+        invalid_error_code="invalid_sample_path",
+        missing_error_code="sample_image_missing",
+        invalid_message_prefix="Unsafe sample image filename",
+        outside_message="Sample image path resolves outside the curated samples directory.",
+        missing_message_template="Curated sample image {name!r} was not found on disk.",
+    )
 
 
 def _read_index_payload(samples_dir: Path) -> dict[str, Any] | None:

@@ -8,14 +8,32 @@ and end-to-end static frontend bundle delivery.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 
 from PIL import Image
+import pytest
 
 from src.app.main import create_app
 from tests._api_test_helpers import api_request as _request
+
+
+@dataclass(frozen=True)
+class _BenchmarkFixtureRow:
+    short_name: str
+    model_name: str
+    accuracy: float
+    precision: float
+    recall: float
+    f1: float
+    roc_auc: float
+    confusion_matrix: list[list[int]]
+    false_positives: int
+    false_negatives: int
 
 
 def _write_png(path: Path, color: tuple[int, int, int] = (24, 120, 210)) -> None:
@@ -81,86 +99,86 @@ def _sample_phase1_audit_payload() -> dict:
 
 def _sample_benchmark_payload(reports_dir: Path) -> dict:
     specs = [
-        (
-            "swinv2_small",
-            "swinv2_small_window8_256.ms_in1k",
-            0.9712,
-            0.968,
-            0.975,
-            0.9715,
-            0.9945,
-            [[6500, 168], [230, 8971]],
-            168,
-            230,
+        _BenchmarkFixtureRow(
+            short_name="swinv2_small",
+            model_name="swinv2_small_window8_256.ms_in1k",
+            accuracy=0.9712,
+            precision=0.968,
+            recall=0.975,
+            f1=0.9715,
+            roc_auc=0.9945,
+            confusion_matrix=[[6500, 168], [230, 8971]],
+            false_positives=168,
+            false_negatives=230,
         ),
-        (
-            "convnext_small",
-            "convnext_small.fb_in22k_ft_in1k",
-            0.964,
-            0.960,
-            0.969,
-            0.9645,
-            0.9912,
-            [[6440, 228], [285, 8916]],
-            228,
-            285,
+        _BenchmarkFixtureRow(
+            short_name="convnext_small",
+            model_name="convnext_small.fb_in22k_ft_in1k",
+            accuracy=0.964,
+            precision=0.960,
+            recall=0.969,
+            f1=0.9645,
+            roc_auc=0.9912,
+            confusion_matrix=[[6440, 228], [285, 8916]],
+            false_positives=228,
+            false_negatives=285,
         ),
-        (
-            "efficientnetv2_m",
-            "tf_efficientnetv2_m.in21k_ft_in1k",
-            0.955,
-            0.952,
-            0.958,
-            0.955,
-            0.988,
-            [[6380, 288], [386, 8815]],
-            288,
-            386,
+        _BenchmarkFixtureRow(
+            short_name="efficientnetv2_m",
+            model_name="tf_efficientnetv2_m.in21k_ft_in1k",
+            accuracy=0.955,
+            precision=0.952,
+            recall=0.958,
+            f1=0.955,
+            roc_auc=0.988,
+            confusion_matrix=[[6380, 288], [386, 8815]],
+            false_positives=288,
+            false_negatives=386,
         ),
     ]
     models: dict = {}
     comparison_table: list = []
-    for short_name, model_name, acc, prec, rec, f1, auc, cm, fp, fn in specs:
-        plot_name = f"confusion_matrix_{short_name}.png"
+    for row in specs:
+        plot_name = f"confusion_matrix_{row.short_name}.png"
         _write_png(reports_dir / plot_name)
-        models[short_name] = {
-            "short_name": short_name,
-            "model_name": model_name,
+        models[row.short_name] = {
+            "short_name": row.short_name,
+            "model_name": row.model_name,
             "image_size": 256,
-            "checkpoint": f"{short_name}_inference.pt",
-            "best_val_roc_auc": round(auc - 0.002, 4),
+            "checkpoint": f"{row.short_name}_inference.pt",
+            "best_val_roc_auc": round(row.roc_auc - 0.002, 4),
             "best_epoch": 6,
             "metrics": {
-                "accuracy": acc,
-                "precision": prec,
-                "recall": rec,
-                "f1": f1,
-                "roc_auc": auc,
-                "confusion_matrix": cm,
+                "accuracy": row.accuracy,
+                "precision": row.precision,
+                "recall": row.recall,
+                "f1": row.f1,
+                "roc_auc": row.roc_auc,
+                "confusion_matrix": row.confusion_matrix,
                 "threshold": 0.5,
                 "support": 15869,
             },
             "confusion_matrix_plot": plot_name,
             "error_analysis": {
-                "false_positives_count": fp,
-                "false_negatives_count": fn,
-                "total_errors": fp + fn,
-                "error_rate": (fp + fn) / 15869.0,
+                "false_positives_count": row.false_positives,
+                "false_negatives_count": row.false_negatives,
+                "total_errors": row.false_positives + row.false_negatives,
+                "error_rate": (row.false_positives + row.false_negatives) / 15869.0,
                 "high_confidence_fp": [],
                 "high_confidence_fn": [],
             },
         }
         comparison_table.append(
             {
-                "short_name": short_name,
-                "model_name": model_name,
-                "accuracy": acc,
-                "precision": prec,
-                "recall": rec,
-                "f1": f1,
-                "roc_auc": auc,
-                "false_positives": fp,
-                "false_negatives": fn,
+                "short_name": row.short_name,
+                "model_name": row.model_name,
+                "accuracy": row.accuracy,
+                "precision": row.precision,
+                "recall": row.recall,
+                "f1": row.f1,
+                "roc_auc": row.roc_auc,
+                "false_positives": row.false_positives,
+                "false_negatives": row.false_negatives,
             }
         )
 
@@ -376,10 +394,52 @@ def test_report_plot_serving_and_path_traversal_protection(tmp_path: Path) -> No
         assert "error" in bad_resp.json()
 
 
+@pytest.mark.parametrize(
+    "bad_matrix",
+    [
+        [[1, 2, 3], [4, 5]],
+        [1, 2],
+        [[-1, 0], [0, 1]],
+        [[True, 0], [0, 1]],
+    ],
+)
+def test_reports_rejects_malformed_confusion_matrix_shapes(
+    tmp_path: Path,
+    bad_matrix: list,
+) -> None:
+    checkpoints_dir = tmp_path / "checkpoints"
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    payload = _sample_benchmark_payload(reports_dir)
+    payload["models"]["swinv2_small"]["metrics"]["confusion_matrix"] = bad_matrix
+    (reports_dir / "test_benchmark_report.json").write_text(
+        json.dumps(payload),
+        encoding="utf-8",
+    )
+
+    app = create_app(
+        checkpoints_dir=checkpoints_dir,
+        samples_dir=tmp_path / "samples",
+        reports_dir=reports_dir,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+    resp = _request(app, "GET", "/api/reports")
+    assert resp.status_code == 500
+    assert resp.json()["error"] == "invalid_report_json"
+
+
 def test_static_dist_end_to_end_serving_with_benchmark_dashboard() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    dist_dir = repo_root / "frontend" / "dist"
+    frontend_dir = repo_root / "frontend"
+    dist_dir = frontend_dir / "dist"
     reports_dir = repo_root / "artifacts" / "reports"
+    if not (dist_dir / "index.html").is_file() and shutil.which("npm") is not None:
+        if not (frontend_dir / "node_modules").is_dir():
+            subprocess.run(["npm", "ci"], cwd=frontend_dir, check=True)
+        subprocess.run(["npm", "run", "build"], cwd=frontend_dir, check=True)
     if not (dist_dir / "index.html").is_file():
         raise AssertionError(f"Expected built frontend bundle at {dist_dir / 'index.html'}.")
 

@@ -3,6 +3,7 @@ import { fetchHealth, fetchReports, fetchSamples, runPrediction } from "./api.js
 import BenchmarkDashboard from "./components/BenchmarkDashboard.jsx";
 import CompareResultsGrid from "./components/CompareResultsGrid.jsx";
 import DropzoneUpload from "./components/DropzoneUpload.jsx";
+import ErrorBanner from "./components/ErrorBanner.jsx";
 import SamplePicker from "./components/SamplePicker.jsx";
 import TelemetryPanel from "./components/TelemetryPanel.jsx";
 import XaiViewer from "./components/XaiViewer.jsx";
@@ -293,23 +294,8 @@ export default function App() {
         </button>
       </nav>
 
-      {errorBanner && activeTab === "live" && (
-        <div className="error-banner" role="alert">
-          <div className="error-banner-body">
-            <span className="error-code">
-              {errorBanner.status ? `HTTP ${errorBanner.status}` : "Client"} · {errorBanner.code}
-            </span>
-            <p>{errorBanner.message}</p>
-          </div>
-          <button
-            type="button"
-            className="btn-dismiss"
-            onClick={() => setErrorBanner(null)}
-            aria-label="Dismiss error"
-          >
-            Dismiss
-          </button>
-        </div>
+      {activeTab === "live" && (
+        <ErrorBanner error={errorBanner} onDismiss={() => setErrorBanner(null)} />
       )}
 
       {activeTab === "benchmark" ? (

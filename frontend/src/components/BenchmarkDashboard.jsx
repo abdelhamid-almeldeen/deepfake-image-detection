@@ -1,3 +1,4 @@
+import ErrorBanner from "./ErrorBanner.jsx";
 import {
   formatNumber,
   formatPct,
@@ -25,7 +26,8 @@ function ConfusionMatrixCard({ modelEntry }) {
 
   const realRowTotal = tn + fp;
   const fakeRowTotal = fn + tp;
-  const pct = (count, denom) => (denom > 0 ? `${((count / denom) * 100).toFixed(1)}%` : "0.0%");
+  const formatRowShare = (count, denom) =>
+    denom > 0 ? `${((count / denom) * 100).toFixed(1)}%` : "0.0%";
 
   return (
     <article className="panel cm-card">
@@ -47,21 +49,21 @@ function ConfusionMatrixCard({ modelEntry }) {
         <div className="cm-row-head" role="rowheader">True: Real</div>
         <div className="cm-cell cm-cell-diag" role="cell">
           <strong>{formatNumber(tn)}</strong>
-          <span>{pct(tn, realRowTotal)} · TN</span>
+          <span>{formatRowShare(tn, realRowTotal)} · TN</span>
         </div>
         <div className="cm-cell cm-cell-err" role="cell">
           <strong>{formatNumber(fp)}</strong>
-          <span>{pct(fp, realRowTotal)} · FP</span>
+          <span>{formatRowShare(fp, realRowTotal)} · FP</span>
         </div>
 
         <div className="cm-row-head" role="rowheader">True: Fake</div>
         <div className="cm-cell cm-cell-err" role="cell">
           <strong>{formatNumber(fn)}</strong>
-          <span>{pct(fn, fakeRowTotal)} · FN</span>
+          <span>{formatRowShare(fn, fakeRowTotal)} · FN</span>
         </div>
         <div className="cm-cell cm-cell-diag" role="cell">
           <strong>{formatNumber(tp)}</strong>
-          <span>{pct(tp, fakeRowTotal)} · TP</span>
+          <span>{formatRowShare(tp, fakeRowTotal)} · TP</span>
         </div>
       </div>
 
@@ -197,16 +199,7 @@ export default function BenchmarkDashboard({ reports, loading, error, onRefresh 
           </button>
         </div>
 
-        {error && (
-          <div className="error-banner" role="alert">
-            <div className="error-banner-body">
-              <span className="error-code">
-                {error.status ? `HTTP ${error.status}` : "Client"} · {error.code || "reports_error"}
-              </span>
-              <p>{error.message}</p>
-            </div>
-          </div>
-        )}
+        <ErrorBanner error={error} fallbackCode="reports_error" />
 
         {reports?.benchmark_available ? (
           <>
@@ -308,7 +301,11 @@ export default function BenchmarkDashboard({ reports, loading, error, onRefresh 
               ))}
             </div>
           </>
-        ) : (
+        ) : loading && !reports ? (
+          <div className="empty-state" role="status">
+            <p>Loading held-out benchmark &amp; dataset audit...</p>
+          </div>
+        ) : !loading && !error && !reports?.benchmark_available ? (
           <div className="empty-state benchmark-empty-state">
             <h3>Held-Out Test Benchmark Not Exported Yet</h3>
             <p>
@@ -321,7 +318,7 @@ export default function BenchmarkDashboard({ reports, loading, error, onRefresh 
               <code>python -m src.training.evaluate --dataset-config configs/dataset.yaml</code>
             </div>
           </div>
-        )}
+        ) : null}
       </section>
 
       {reports?.benchmark_available && orderedModelEntries.length > 0 && (

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ModelShortName = Literal["efficientnetv2_m", "convnext_small", "swinv2_small"]
 XAIMethod = Literal["none", "gradcam", "swin_attention"]
@@ -127,6 +127,25 @@ class ModelBenchmarkMetricsSchema(BaseModel):
     threshold: float = 0.5
     support: int = Field(ge=0)
 
+    @field_validator("confusion_matrix")
+    @classmethod
+    def validate_confusion_matrix(cls, value: list[list[int]]) -> list[list[int]]:
+        """Enforce exact 2x2 non-negative integer confusion matrix shape."""
+
+        if len(value) != 2 or any(len(row) != 2 for row in value):
+            raise ValueError("confusion_matrix must have exact 2x2 shape.")
+        normalized: list[list[int]] = []
+        for row in value:
+            norm_row: list[int] = []
+            for cell in row:
+                if isinstance(cell, bool) or int(cell) < 0:
+                    raise ValueError(
+                        "confusion_matrix entries must be non-negative integers."
+                    )
+                norm_row.append(int(cell))
+            normalized.append(norm_row)
+        return normalized
+
 
 class ModelErrorSummarySchema(BaseModel):
     """Per-model FP/FN breakdown and top high-confidence errors."""
@@ -206,6 +225,25 @@ class DatasetSplitAuditSchema(BaseModel):
     per_class: dict[str, int] = Field(default_factory=dict)
 
 
+class ClassBalanceAuditSchema(BaseModel):
+    """Post-deduplication class counts and proportions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    per_class: dict[str, int] = Field(default_factory=dict)
+    proportions: dict[str, float] = Field(default_factory=dict)
+
+
+class LeakageCheckAuditSchema(BaseModel):
+    """Cross-split duplicate leakage verification summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    exact_md5_cross_split: int = Field(ge=0)
+    near_phash_cross_split: int = Field(ge=0)
+    passed: bool
+
+
 class DatasetAuditSchema(BaseModel):
     """Phase 1 dataset integrity, deduplication, split, and leakage audit summary."""
 
@@ -224,9 +262,9 @@ class DatasetAuditSchema(BaseModel):
     phash_duplicates_removed: int = Field(ge=0)
     total_duplicates_removed: int = Field(ge=0)
     post_dedup_total: int = Field(ge=0)
-    class_balance: dict[str, Any] = Field(default_factory=dict)
+    class_balance: ClassBalanceAuditSchema
     splits: dict[str, DatasetSplitAuditSchema] = Field(default_factory=dict)
-    leakage_check: dict[str, Any] = Field(default_factory=dict)
+    leakage_check: LeakageCheckAuditSchema
 
 
 class ReportsResponse(BaseModel):

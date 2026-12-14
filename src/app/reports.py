@@ -7,13 +7,18 @@ from pathlib import Path
 import re
 from typing import Any
 
+from pydantic import ValidationError
+
 from src.app.inference_service import MODEL_DISPLAY_NAMES, ServiceError
+from src.app.path_utils import resolve_contained_file, validate_single_segment_name
 from src.app.schemas import (
+    ClassBalanceAuditSchema,
     ComparisonTableRowSchema,
     CrossModelErrorAnalysisSchema,
     CrossModelUniqueErrorsSchema,
     DatasetAuditSchema,
     DatasetSplitAuditSchema,
+    LeakageCheckAuditSchema,
     ModelBenchmarkMetricsSchema,
     ModelBenchmarkSchema,
     ModelErrorSummarySchema,
@@ -31,6 +36,11 @@ _MISSING_BENCHMARK_MESSAGE = (
     "artifacts/reports/test_benchmark_report.json yet. Run "
     "notebooks/05_evaluation_and_error_analysis.ipynb or python -m src.training.evaluate."
 )
+
+
+def _as_dict(mapping: dict[str, Any], key: str) -> dict[str, Any]:
+    value = mapping.get(key)
+    return value if isinstance(value, dict) else {}
 
 
 def _read_json_mapping(path: Path, *, label: str) -> dict[str, Any] | None:
@@ -54,48 +64,27 @@ def _read_json_mapping(path: Path, *, label: str) -> dict[str, Any] | None:
 
 
 def _validate_plot_filename(filename: str) -> str:
-    normalized = str(filename).strip()
-    if (
-        not normalized
-        or ".." in normalized
-        or "/" in normalized
-        or "\\" in normalized
-        or "\x00" in normalized
-        or not _SAFE_PLOT_FILENAME_RE.match(normalized)
-    ):
-        raise ServiceError(
-            status_code=400,
-            error="invalid_report_plot",
-            message=f"Unsafe or invalid report plot filename: {filename!r}.",
-        )
-    return normalized
+    return validate_single_segment_name(
+        filename,
+        pattern=_SAFE_PLOT_FILENAME_RE,
+        error_code="invalid_report_plot",
+        message_prefix="Unsafe or invalid report plot filename",
+    )
 
 
 def resolve_report_plot_path(reports_dir: Path, filename: str) -> Path:
     """Resolve a report PNG strictly inside ``reports_dir`` or raise ``ServiceError``."""
 
     clean_name = _validate_plot_filename(filename)
-    reports_root = reports_dir.resolve()
-    if not reports_root.is_dir():
-        raise ServiceError(
-            status_code=404,
-            error="report_plot_not_found",
-            message=f"Report plot {clean_name!r} was not found.",
-        )
-    candidate = (reports_root / clean_name).resolve()
-    if candidate == reports_root or not candidate.is_relative_to(reports_root):
-        raise ServiceError(
-            status_code=400,
-            error="invalid_report_plot",
-            message="Report plot path resolves outside the reports directory.",
-        )
-    if not candidate.is_file():
-        raise ServiceError(
-            status_code=404,
-            error="report_plot_not_found",
-            message=f"Report plot {clean_name!r} was not found.",
-        )
-    return candidate
+    return resolve_contained_file(
+        reports_dir,
+        clean_name,
+        invalid_error_code="invalid_report_plot",
+        missing_error_code="report_plot_not_found",
+        invalid_message_prefix="Unsafe or invalid report plot filename",
+        outside_message="Report plot path resolves outside the reports directory.",
+        missing_message_template="Report plot {name!r} was not found.",
+    )
 
 
 def _resolve_optional_plot_url(reports_dir: Path, raw_filename: Any) -> tuple[str | None, str | None]:
@@ -115,22 +104,18 @@ def _int_map(raw: Any) -> dict[str, int]:
 
 
 def _parse_dataset_audit(payload: dict[str, Any]) -> DatasetAuditSchema:
-    dataset = payload.get("dataset") if isinstance(payload.get("dataset"), dict) else {}
-    raw_info = payload.get("raw") if isinstance(payload.get("raw"), dict) else {}
-    filtering = payload.get("filtering") if isinstance(payload.get("filtering"), dict) else {}
-    corrupted = filtering.get("corrupted") if isinstance(filtering.get("corrupted"), dict) else {}
-    invalid_mode = (
-        filtering.get("invalid_mode") if isinstance(filtering.get("invalid_mode"), dict) else {}
-    )
-    valid_info = filtering.get("valid") if isinstance(filtering.get("valid"), dict) else {}
-    dedup = payload.get("deduplication") if isinstance(payload.get("deduplication"), dict) else {}
-    md5_info = dedup.get("exact_md5") if isinstance(dedup.get("exact_md5"), dict) else {}
-    phash_info = dedup.get("near_phash") if isinstance(dedup.get("near_phash"), dict) else {}
-    class_balance = (
-        payload.get("class_balance") if isinstance(payload.get("class_balance"), dict) else {}
-    )
-    raw_splits = payload.get("splits") if isinstance(payload.get("splits"), dict) else {}
-    leakage = payload.get("leakage_check") if isinstance(payload.get("leakage_check"), dict) else {}
+    dataset = _as_dict(payload, "dataset")
+    raw_info = _as_dict(payload, "raw")
+    filtering = _as_dict(payload, "filtering")
+    corrupted = _as_dict(filtering, "corrupted")
+    invalid_mode = _as_dict(filtering, "invalid_mode")
+    valid_info = _as_dict(filtering, "valid")
+    dedup = _as_dict(payload, "deduplication")
+    md5_info = _as_dict(dedup, "exact_md5")
+    phash_info = _as_dict(dedup, "near_phash")
+    class_balance = _as_dict(payload, "class_balance")
+    raw_splits = _as_dict(payload, "splits")
+    leakage = _as_dict(payload, "leakage_check")
 
     splits: dict[str, DatasetSplitAuditSchema] = {}
     for split_name in ("train", "val", "test"):
@@ -167,20 +152,62 @@ def _parse_dataset_audit(payload: dict[str, Any]) -> DatasetAuditSchema:
         phash_duplicates_removed=int(phash_info.get("duplicates_removed", 0)),
         total_duplicates_removed=int(dedup.get("total_removed", 0)),
         post_dedup_total=post_dedup_total,
-        class_balance={
-            "per_class": _int_map(class_balance.get("per_class")),
-            "proportions": {
+        class_balance=ClassBalanceAuditSchema(
+            per_class=_int_map(class_balance.get("per_class")),
+            proportions={
                 str(k): float(v)
-                for k, v in (class_balance.get("proportions") or {}).items()
+                for k, v in _as_dict(class_balance, "proportions").items()
             },
-        },
+        ),
         splits=splits,
-        leakage_check={
-            "exact_md5_cross_split": int(leakage.get("exact_md5_cross_split", 0)),
-            "near_phash_cross_split": int(leakage.get("near_phash_cross_split", 0)),
-            "passed": bool(leakage.get("passed", False)),
-        },
+        leakage_check=LeakageCheckAuditSchema(
+            exact_md5_cross_split=int(leakage.get("exact_md5_cross_split", 0)),
+            near_phash_cross_split=int(leakage.get("near_phash_cross_split", 0)),
+            passed=bool(leakage.get("passed", False)),
+        ),
     )
+
+
+def _parse_confusion_matrix(raw_cm: Any, *, short_name: str) -> list[list[int]]:
+    if not isinstance(raw_cm, list) or len(raw_cm) != 2:
+        raise ServiceError(
+            status_code=500,
+            error="invalid_report_json",
+            message=f"Model {short_name!r} confusion_matrix must be a 2x2 nested list.",
+        )
+    parsed: list[list[int]] = []
+    for row in raw_cm:
+        if not isinstance(row, list) or len(row) != 2:
+            raise ServiceError(
+                status_code=500,
+                error="invalid_report_json",
+                message=f"Model {short_name!r} confusion_matrix must have 2 columns per row.",
+            )
+        norm_row: list[int] = []
+        for cell in row:
+            if isinstance(cell, bool):
+                raise ServiceError(
+                    status_code=500,
+                    error="invalid_report_json",
+                    message=f"Model {short_name!r} confusion_matrix cannot contain booleans.",
+                )
+            try:
+                value = int(cell)
+            except (TypeError, ValueError) as exc:
+                raise ServiceError(
+                    status_code=500,
+                    error="invalid_report_json",
+                    message=f"Model {short_name!r} confusion_matrix contains invalid value: {cell!r}.",
+                ) from exc
+            if value < 0:
+                raise ServiceError(
+                    status_code=500,
+                    error="invalid_report_json",
+                    message=f"Model {short_name!r} confusion_matrix cannot contain negative counts.",
+                )
+            norm_row.append(value)
+        parsed.append(norm_row)
+    return parsed
 
 
 def _parse_model_benchmark(
@@ -188,48 +215,66 @@ def _parse_model_benchmark(
     entry: dict[str, Any],
     reports_dir: Path,
 ) -> ModelBenchmarkSchema:
-    metrics_raw = entry.get("metrics") or {}
-    cm_raw = metrics_raw.get("confusion_matrix") or [[0, 0], [0, 0]]
-    confusion_matrix = [[int(cell) for cell in row] for row in cm_raw]
-    error_raw = entry.get("error_analysis") or {}
+    metrics_raw = _as_dict(entry, "metrics")
+    error_raw = _as_dict(entry, "error_analysis")
+    cm_raw = metrics_raw.get("confusion_matrix")
+    if cm_raw is None:
+        confusion_matrix = [[0, 0], [0, 0]]
+    else:
+        confusion_matrix = _parse_confusion_matrix(cm_raw, short_name=short_name)
 
     plot_source = entry.get("confusion_matrix_plot")
     if plot_source is None:
         plot_source = f"confusion_matrix_{short_name}.png"
     plot_name, plot_url = _resolve_optional_plot_url(reports_dir, plot_source)
 
-    spec_name = factory.MODEL_SPECS[short_name].model_name if short_name in factory.MODEL_SPECS else ""
-    return ModelBenchmarkSchema(
-        short_name=short_name,  # type: ignore[arg-type]
-        display_name=MODEL_DISPLAY_NAMES.get(short_name, short_name),
-        model_name=str(entry.get("model_name") or spec_name),
-        image_size=int(entry.get("image_size", factory.IMAGE_SIZE)),
-        checkpoint=entry.get("checkpoint") if isinstance(entry.get("checkpoint"), str) else None,
-        best_val_roc_auc=float(entry["best_val_roc_auc"])
-        if entry.get("best_val_roc_auc") is not None
-        else None,
-        best_epoch=int(entry["best_epoch"]) if entry.get("best_epoch") is not None else None,
-        metrics=ModelBenchmarkMetricsSchema(
-            accuracy=float(metrics_raw.get("accuracy", 0.0)),
-            precision=float(metrics_raw.get("precision", 0.0)),
-            recall=float(metrics_raw.get("recall", 0.0)),
-            f1=float(metrics_raw.get("f1", 0.0)),
-            roc_auc=float(metrics_raw.get("roc_auc", 0.0)),
-            confusion_matrix=confusion_matrix,
-            threshold=float(metrics_raw.get("threshold", 0.5)),
-            support=int(metrics_raw.get("support", 0)),
-        ),
-        confusion_matrix_plot=plot_name,
-        confusion_matrix_url=plot_url,
-        error_analysis=ModelErrorSummarySchema(
-            false_positives_count=int(error_raw.get("false_positives_count", 0)),
-            false_negatives_count=int(error_raw.get("false_negatives_count", 0)),
-            total_errors=int(error_raw.get("total_errors", 0)),
-            error_rate=float(error_raw.get("error_rate", 0.0)),
-            high_confidence_fp=list(error_raw.get("high_confidence_fp") or []),
-            high_confidence_fn=list(error_raw.get("high_confidence_fn") or []),
-        ),
+    spec_name = (
+        factory.MODEL_SPECS[short_name].model_name
+        if short_name in factory.MODEL_SPECS
+        else ""
     )
+    try:
+        return ModelBenchmarkSchema(
+            short_name=short_name,  # type: ignore[arg-type]
+            display_name=MODEL_DISPLAY_NAMES.get(short_name, short_name),
+            model_name=str(entry.get("model_name") or spec_name),
+            image_size=int(entry.get("image_size", factory.IMAGE_SIZE)),
+            checkpoint=entry.get("checkpoint")
+            if isinstance(entry.get("checkpoint"), str)
+            else None,
+            best_val_roc_auc=float(entry["best_val_roc_auc"])
+            if entry.get("best_val_roc_auc") is not None
+            else None,
+            best_epoch=int(entry["best_epoch"])
+            if entry.get("best_epoch") is not None
+            else None,
+            metrics=ModelBenchmarkMetricsSchema(
+                accuracy=float(metrics_raw.get("accuracy", 0.0)),
+                precision=float(metrics_raw.get("precision", 0.0)),
+                recall=float(metrics_raw.get("recall", 0.0)),
+                f1=float(metrics_raw.get("f1", 0.0)),
+                roc_auc=float(metrics_raw.get("roc_auc", 0.0)),
+                confusion_matrix=confusion_matrix,
+                threshold=float(metrics_raw.get("threshold", 0.5)),
+                support=int(metrics_raw.get("support", 0)),
+            ),
+            confusion_matrix_plot=plot_name,
+            confusion_matrix_url=plot_url,
+            error_analysis=ModelErrorSummarySchema(
+                false_positives_count=int(error_raw.get("false_positives_count", 0)),
+                false_negatives_count=int(error_raw.get("false_negatives_count", 0)),
+                total_errors=int(error_raw.get("total_errors", 0)),
+                error_rate=float(error_raw.get("error_rate", 0.0)),
+                high_confidence_fp=list(error_raw.get("high_confidence_fp") or []),
+                high_confidence_fn=list(error_raw.get("high_confidence_fn") or []),
+            ),
+        )
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ServiceError(
+            status_code=500,
+            error="invalid_report_json",
+            message=f"Malformed benchmark entry for model {short_name!r}: {exc}",
+        ) from exc
 
 
 def _parse_cross_model_errors(raw: Any) -> CrossModelErrorAnalysisSchema | None:
