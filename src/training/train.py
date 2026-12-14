@@ -182,6 +182,26 @@ class AmpState:
     scaler: torch.amp.GradScaler | None
 
 
+def _cuda_native_bf16_supported(device: torch.device) -> bool:
+    """Return True only when hardware-native BF16 is available (Ampere+ / SM >= 8.0).
+
+    PyTorch 2.3+ ``torch.cuda.is_bf16_supported()`` defaults to
+    ``including_emulation=True``, which returns ``True`` on Tesla T4 (SM 7.5)
+    where cuDNN lacks BF16 depthwise-conv engines (e.g. ConvNeXt 7x7 conv_dw).
+    """
+    try:
+        supported = bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        supported = bool(torch.cuda.is_bf16_supported())
+    if not supported:
+        return False
+    try:
+        major, _minor = torch.cuda.get_device_capability(device)
+    except Exception:
+        return True
+    return major >= 8
+
+
 def resolve_amp(device: torch.device, requested: str = "auto") -> AmpState:
     """Resolve the automatic mixed-precision strategy for the active device."""
 
@@ -190,7 +210,7 @@ def resolve_amp(device: torch.device, requested: str = "auto") -> AmpState:
         return AmpState("fp32", torch.float32, False, None)
 
     if device.type == "cuda":
-        bf16_supported = bool(torch.cuda.is_bf16_supported())
+        bf16_supported = _cuda_native_bf16_supported(device)
         if requested == "bf16" and not bf16_supported:
             requested = "auto"
         if requested == "bf16" or (requested == "auto" and bf16_supported):

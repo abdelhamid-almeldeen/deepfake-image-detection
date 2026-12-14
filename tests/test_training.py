@@ -637,6 +637,37 @@ def test_resolve_amp_cuda_bf16_vs_fp16_and_scaler_persistence(
     assert restored_state["_growth_tracker"] == 7
 
 
+def test_resolve_amp_falls_back_to_fp16_on_emulated_bf16_t4(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "is_bf16_supported",
+        lambda including_emulation=True: including_emulation,
+    )
+    amp_emulated = resolve_amp(torch.device("cuda"), "auto")
+    assert amp_emulated.name == "fp16"
+    assert amp_emulated.dtype is torch.float16
+    assert amp_emulated.enabled is True
+    assert amp_emulated.scaler is not None
+
+    monkeypatch.setattr(
+        torch.cuda,
+        "is_bf16_supported",
+        lambda including_emulation=True: True,
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=None: (7, 5))
+    amp_turing = resolve_amp(torch.device("cuda"), "auto")
+    assert amp_turing.name == "fp16"
+    assert amp_turing.dtype is torch.float16
+    assert amp_turing.scaler is not None
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=None: (8, 9))
+    amp_ada = resolve_amp(torch.device("cuda"), "auto")
+    assert amp_ada.name == "bf16"
+    assert amp_ada.dtype is torch.bfloat16
+    assert amp_ada.scaler is None
+
+
 def test_load_inference_checkpoint_rejects_drifted_metadata(phase1, tmp_path: Path):
     output_dir = tmp_path / "metadata"
     _train(phase1, output_dir)
