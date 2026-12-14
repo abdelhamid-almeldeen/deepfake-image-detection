@@ -19,18 +19,21 @@ from src.app.inference_service import (
     ServiceError,
     decode_uploaded_image,
 )
+from src.app.reports import load_reports_summary, resolve_report_plot_path
 from src.app.samples import load_samples_catalog, resolve_sample_image_path
 from src.app.schemas import (
     ComparePredictResponse,
     ErrorResponse,
     HealthResponse,
     PredictResponse,
+    ReportsResponse,
     SamplesResponse,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CHECKPOINTS_DIR = REPO_ROOT / "artifacts" / "checkpoints"
 DEFAULT_SAMPLES_DIR = REPO_ROOT / "artifacts" / "samples"
+DEFAULT_REPORTS_DIR = REPO_ROOT / "artifacts" / "reports"
 DEFAULT_FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
 DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 DEFAULT_MAX_IMAGE_PIXELS = 25_000_000
@@ -62,6 +65,7 @@ def create_app(
     *,
     checkpoints_dir: str | Path | None = None,
     samples_dir: str | Path | None = None,
+    reports_dir: str | Path | None = None,
     frontend_dist_dir: str | Path | None = None,
     device: str | torch.device | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
@@ -78,6 +82,11 @@ def create_app(
         samples_dir
         if samples_dir is not None
         else os.environ.get("DEEPFAKE_SAMPLES_DIR", DEFAULT_SAMPLES_DIR)
+    )
+    resolved_reports = Path(
+        reports_dir
+        if reports_dir is not None
+        else os.environ.get("DEEPFAKE_REPORTS_DIR", DEFAULT_REPORTS_DIR)
     )
     resolved_frontend_dist = Path(
         frontend_dist_dir
@@ -104,6 +113,7 @@ def create_app(
     )
     application.state.inference_service = service
     application.state.samples_dir = resolved_samples
+    application.state.reports_dir = resolved_reports
     application.state.frontend_dist_dir = resolved_frontend_dist
     application.state.max_upload_bytes = int(max_upload_bytes)
     application.state.max_image_pixels = int(max_image_pixels)
@@ -159,6 +169,15 @@ def create_app(
     def get_sample_image(sample_id: str) -> FileResponse:
         image_path = resolve_sample_image_path(resolved_samples, sample_id)
         return FileResponse(image_path, media_type="image/png")
+
+    @application.get("/api/reports", response_model=ReportsResponse)
+    def get_reports() -> ReportsResponse:
+        return load_reports_summary(resolved_reports)
+
+    @application.get("/api/reports/plots/{filename}")
+    def get_report_plot(filename: str) -> FileResponse:
+        plot_path = resolve_report_plot_path(resolved_reports, filename)
+        return FileResponse(plot_path, media_type="image/png")
 
     @application.post("/api/predict", response_model=PredictResponse | ComparePredictResponse)
     async def post_predict(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ModelShortName = Literal["efficientnetv2_m", "convnext_small", "swinv2_small"]
 XAIMethod = Literal["none", "gradcam", "swin_attention"]
@@ -111,6 +111,179 @@ class SamplesResponse(BaseModel):
     generated_at: str | None = None
     count: int = Field(ge=0)
     samples: list[SampleItemSchema]
+
+
+class ModelBenchmarkMetricsSchema(BaseModel):
+    """Held-out test classification metrics and 2x2 confusion matrix."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    accuracy: float = Field(ge=0.0, le=1.0)
+    precision: float = Field(ge=0.0, le=1.0)
+    recall: float = Field(ge=0.0, le=1.0)
+    f1: float = Field(ge=0.0, le=1.0)
+    roc_auc: float = Field(ge=0.0, le=1.0)
+    confusion_matrix: list[list[int]]
+    threshold: float = 0.5
+    support: int = Field(ge=0)
+
+    @field_validator("confusion_matrix")
+    @classmethod
+    def validate_confusion_matrix(cls, value: list[list[int]]) -> list[list[int]]:
+        """Enforce exact 2x2 non-negative integer confusion matrix shape."""
+
+        if len(value) != 2 or any(len(row) != 2 for row in value):
+            raise ValueError("confusion_matrix must have exact 2x2 shape.")
+        normalized: list[list[int]] = []
+        for row in value:
+            norm_row: list[int] = []
+            for cell in row:
+                if isinstance(cell, bool) or int(cell) < 0:
+                    raise ValueError(
+                        "confusion_matrix entries must be non-negative integers."
+                    )
+                norm_row.append(int(cell))
+            normalized.append(norm_row)
+        return normalized
+
+
+class ModelErrorSummarySchema(BaseModel):
+    """Per-model FP/FN breakdown and top high-confidence errors."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    false_positives_count: int = Field(ge=0)
+    false_negatives_count: int = Field(ge=0)
+    total_errors: int = Field(ge=0)
+    error_rate: float = Field(ge=0.0, le=1.0)
+    high_confidence_fp: list[dict[str, Any]] = Field(default_factory=list)
+    high_confidence_fn: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ModelBenchmarkSchema(BaseModel):
+    """Per-architecture Phase 3 held-out evaluation report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    short_name: ModelShortName
+    display_name: str
+    model_name: str
+    image_size: int = 256
+    checkpoint: str | None = None
+    best_val_roc_auc: float | None = None
+    best_epoch: int | None = None
+    metrics: ModelBenchmarkMetricsSchema
+    confusion_matrix_plot: str | None = None
+    confusion_matrix_url: str | None = None
+    error_analysis: ModelErrorSummarySchema
+
+
+class ComparisonTableRowSchema(BaseModel):
+    """Sortable row for cross-architecture held-out comparison."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    short_name: ModelShortName
+    display_name: str
+    model_name: str
+    accuracy: float = Field(ge=0.0, le=1.0)
+    precision: float = Field(ge=0.0, le=1.0)
+    recall: float = Field(ge=0.0, le=1.0)
+    f1: float = Field(ge=0.0, le=1.0)
+    roc_auc: float = Field(ge=0.0, le=1.0)
+    false_positives: int = Field(ge=0)
+    false_negatives: int = Field(ge=0)
+
+
+class CrossModelUniqueErrorsSchema(BaseModel):
+    """Unique misclassification summary for a single model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(ge=0)
+    sample_ids: list[str] = Field(default_factory=list)
+
+
+class CrossModelErrorAnalysisSchema(BaseModel):
+    """Cross-model error overlap and unique failure breakdown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    models_compared: list[str] = Field(default_factory=list)
+    shared_errors_count: int = Field(ge=0)
+    shared_error_sample_ids: list[str] = Field(default_factory=list)
+    model_unique_errors: dict[str, CrossModelUniqueErrorsSchema] = Field(default_factory=dict)
+
+
+class DatasetSplitAuditSchema(BaseModel):
+    """Partition counts and class balance for a single dataset split."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(ge=0)
+    proportion: float = Field(ge=0.0, le=1.0)
+    per_class: dict[str, int] = Field(default_factory=dict)
+
+
+class ClassBalanceAuditSchema(BaseModel):
+    """Post-deduplication class counts and proportions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    per_class: dict[str, int] = Field(default_factory=dict)
+    proportions: dict[str, float] = Field(default_factory=dict)
+
+
+class LeakageCheckAuditSchema(BaseModel):
+    """Cross-split duplicate leakage verification summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    exact_md5_cross_split: int = Field(ge=0)
+    near_phash_cross_split: int = Field(ge=0)
+    passed: bool
+
+
+class DatasetAuditSchema(BaseModel):
+    """Phase 1 dataset integrity, deduplication, split, and leakage audit summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: str | None = None
+    dataset_id: str | None = None
+    image_size: int | None = None
+    seed: int | None = None
+    raw_total: int = Field(ge=0)
+    raw_per_class: dict[str, int] = Field(default_factory=dict)
+    corrupted_count: int = Field(ge=0)
+    invalid_mode_count: int = Field(ge=0)
+    valid_total: int = Field(ge=0)
+    md5_duplicates_removed: int = Field(ge=0)
+    phash_duplicates_removed: int = Field(ge=0)
+    total_duplicates_removed: int = Field(ge=0)
+    post_dedup_total: int = Field(ge=0)
+    class_balance: ClassBalanceAuditSchema
+    splits: dict[str, DatasetSplitAuditSchema] = Field(default_factory=dict)
+    leakage_check: LeakageCheckAuditSchema
+
+
+class ReportsResponse(BaseModel):
+    """Combined Phase 3 benchmark and Phase 1 dataset audit payload for ``GET /api/reports``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    benchmark_available: bool
+    status_message: str | None = None
+    generated_at: str | None = None
+    dataset_id: str | None = None
+    split: str | None = None
+    test_samples_count: int | None = None
+    class_names: list[str] = Field(default_factory=lambda: ["real", "fake"])
+    best_model_by_roc_auc: ModelShortName | None = None
+    models: dict[str, ModelBenchmarkSchema] = Field(default_factory=dict)
+    comparison_table: list[ComparisonTableRowSchema] = Field(default_factory=list)
+    cross_model_error_analysis: CrossModelErrorAnalysisSchema | None = None
+    dataset_audit: DatasetAuditSchema | None = None
 
 
 class ErrorResponse(BaseModel):

@@ -50,11 +50,27 @@ export const XAI_MODES = [
   },
 ];
 
-export const XAI_LABEL_MAP = {
-  none: "None",
-  gradcam: "Grad-CAM",
-  swin_attention: "SwinV2 Attention",
-};
+export const XAI_LABEL_MAP = Object.fromEntries(
+  XAI_MODES.map((mode) => [mode.id, mode.shortLabel])
+);
+
+export function formatNumber(value) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric.toLocaleString("en-US") : "—";
+}
+
+export function formatTimestamp(isoString) {
+  if (!isoString || typeof isoString !== "string") return "—";
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) return isoString;
+  return parsed.toLocaleString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

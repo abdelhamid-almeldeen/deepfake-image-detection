@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchHealth, fetchSamples, runPrediction } from "./api.js";
+import { fetchHealth, fetchReports, fetchSamples, runPrediction } from "./api.js";
+import BenchmarkDashboard from "./components/BenchmarkDashboard.jsx";
 import CompareResultsGrid from "./components/CompareResultsGrid.jsx";
 import DropzoneUpload from "./components/DropzoneUpload.jsx";
+import ErrorBanner from "./components/ErrorBanner.jsx";
 import SamplePicker from "./components/SamplePicker.jsx";
 import TelemetryPanel from "./components/TelemetryPanel.jsx";
 import XaiViewer from "./components/XaiViewer.jsx";
-import { FALLBACK_MODELS, XAI_MODES, formatMb } from "./utils/format.js";
+import { FALLBACK_MODELS, XAI_LABEL_MAP, XAI_MODES, formatMb } from "./utils/format.js";
 
 export default function App() {
   const fileInputRef = useRef(null);
+
+  const [activeTab, setActiveTab] = useState("live");
 
   const [health, setHealth] = useState(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [samples, setSamples] = useState([]);
   const [samplesLoading, setSamplesLoading] = useState(true);
+  const [reports, setReports] = useState(null);
+  const [reportsLoading, setReportsLoading] = useState(true);
+  const [reportsError, setReportsError] = useState(null);
 
   const [compareAll, setCompareAll] = useState(false);
   const [selectedModel, setSelectedModel] = useState("efficientnetv2_m");
@@ -75,10 +82,28 @@ export default function App() {
     }
   }, []);
 
+  const refreshReports = useCallback(async () => {
+    setReportsLoading(true);
+    setReportsError(null);
+    try {
+      const data = await fetchReports();
+      setReports(data);
+    } catch (err) {
+      setReportsError({
+        code: err.code || "reports_error",
+        status: err.status || 0,
+        message: err.message,
+      });
+    } finally {
+      setReportsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshHealth({ autoSelectAvailable: true });
     refreshSamples();
-  }, [refreshHealth, refreshSamples]);
+    refreshReports();
+  }, [refreshHealth, refreshReports, refreshSamples]);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -201,10 +226,10 @@ export default function App() {
     : compareAll
     ? xaiMode === "none"
       ? "Compare All 3 Models"
-      : "Compare All 3 Models + Grad-CAM"
+      : `Compare All 3 Models + ${XAI_LABEL_MAP[xaiMode] || "Grad-CAM"}`
     : xaiMode === "none"
     ? `Run ${activeModelSpec.display_name} Detection`
-    : `Run Detection + ${xaiMode === "gradcam" ? "Grad-CAM" : "SwinV2 Attention"}`;
+    : `Run Detection + ${XAI_LABEL_MAP[xaiMode] || "Grad-CAM"}`;
 
   return (
     <div className="app-shell">
@@ -239,6 +264,7 @@ export default function App() {
             onClick={() => {
               refreshHealth();
               refreshSamples();
+              refreshReports();
             }}
             disabled={healthLoading}
           >
@@ -247,26 +273,42 @@ export default function App() {
         </div>
       </header>
 
-      {errorBanner && (
-        <div className="error-banner" role="alert">
-          <div className="error-banner-body">
-            <span className="error-code">
-              {errorBanner.status ? `HTTP ${errorBanner.status}` : "Client"} · {errorBanner.code}
-            </span>
-            <p>{errorBanner.message}</p>
-          </div>
-          <button
-            type="button"
-            className="btn-dismiss"
-            onClick={() => setErrorBanner(null)}
-            aria-label="Dismiss error"
-          >
-            Dismiss
-          </button>
-        </div>
+      <nav className="app-tabs" role="tablist" aria-label="Application Views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "live"}
+          className={`app-tab-btn ${activeTab === "live" ? "app-tab-active" : ""}`}
+          onClick={() => setActiveTab("live")}
+        >
+          Live Detection &amp; XAI
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "benchmark"}
+          className={`app-tab-btn ${activeTab === "benchmark" ? "app-tab-active" : ""}`}
+          onClick={() => setActiveTab("benchmark")}
+        >
+          Benchmark Dashboard
+        </button>
+      </nav>
+
+      {activeTab === "live" && (
+        <ErrorBanner error={errorBanner} onDismiss={() => setErrorBanner(null)} />
       )}
 
-      <main className="workspace-grid">
+      {activeTab === "benchmark" ? (
+        <main className="benchmark-main" role="tabpanel" aria-label="Benchmark Dashboard">
+          <BenchmarkDashboard
+            reports={reports}
+            loading={reportsLoading}
+            error={reportsError}
+            onRefresh={refreshReports}
+          />
+        </main>
+      ) : (
+        <main className="workspace-grid" role="tabpanel" aria-label="Live Detection and XAI">
         <section className="panel controls-panel" aria-label="Analysis Configuration">
           <form onSubmit={handleAnalyzeSubmit} className="controls-form">
             <DropzoneUpload
@@ -318,7 +360,11 @@ export default function App() {
               </p>
             )}
 
-            <div className="model-list" role="radiogroup" aria-label="Select model">
+            <div
+              className="model-list"
+              role={compareAll ? "list" : "radiogroup"}
+              aria-label={compareAll ? "Sequential comparison queue" : "Select model"}
+            >
               {models.map((item, idx) => {
                 const isSelected = !compareAll && item.short_name === selectedModel;
                 const isCached = health?.cached_model === item.short_name;
@@ -326,8 +372,8 @@ export default function App() {
                   <button
                     key={item.short_name}
                     type="button"
-                    role="radio"
-                    aria-checked={compareAll || isSelected}
+                    role={compareAll ? undefined : "radio"}
+                    aria-checked={compareAll ? undefined : isSelected}
                     className={`model-card ${
                       compareAll
                         ? "model-card-queued"
@@ -430,6 +476,7 @@ export default function App() {
           />
         </section>
       </main>
+      )}
     </div>
   );
 }

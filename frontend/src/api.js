@@ -50,6 +50,14 @@ export async function fetchSamples() {
   return requestJson("/api/samples", undefined, "Unable to load curated samples (/api/samples)");
 }
 
+export async function fetchReports() {
+  return requestJson(
+    "/api/reports",
+    undefined,
+    "Unable to load benchmark and dataset audit reports (/api/reports)"
+  );
+}
+
 export async function runPrediction({ file = null, sampleId = null, model, xai, alpha = 0.45 }) {
   const formData = new FormData();
   if (file) {
