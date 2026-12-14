@@ -42,6 +42,26 @@ def get_target_layer(model: nn.Module) -> nn.Module:
     return model.layers[-1]
 
 
+def get_attention_module(model: nn.Module) -> nn.Module:
+    """Return the final-stage ``WindowAttention`` probability module for SwinV2."""
+
+    attn = model.layers[-1].blocks[-1].attn
+    attn_drop = getattr(attn, "attn_drop", None)
+    return attn_drop if attn_drop is not None else attn.softmax
+
+
+def get_attention_geometry(
+    model: nn.Module,
+) -> tuple[tuple[int, int] | int | None, tuple[int, int] | None]:
+    """Return ``(window_size, input_resolution)`` for the final SwinV2 attention block."""
+
+    final_block = model.layers[-1].blocks[-1]
+    return (
+        getattr(final_block, "window_size", None),
+        getattr(final_block, "input_resolution", None),
+    )
+
+
 def _to_nchw(tensor: torch.Tensor, height: int | None, width: int | None) -> torch.Tensor:
     if tensor.dim() == 4:
         # Modern timm SwinV2 stages commonly emit NHWC ``(B, H, W, C)``; also
