@@ -8,14 +8,11 @@ build fixtures.
 
 from __future__ import annotations
 
-import asyncio
-import base64
 import io
 from pathlib import Path
 from typing import Any
 import weakref
 
-import httpx
 import numpy as np
 import pytest
 import torch
@@ -24,44 +21,14 @@ from PIL import Image
 from src.app import inference_service as inference_service_module
 from src.app.main import create_app
 from src.models import factory
-from src.training.export import export_inference_checkpoint
 from src.xai import gradcam as gradcam_module
 from src.xai.memory_utils import count_registered_hooks
-
-LOCKED_MODELS = ("efficientnetv2_m", "convnext_small", "swinv2_small")
-
-
-def _export_test_checkpoint(short_name: str, checkpoints_dir: Path) -> Path:
-    torch.manual_seed(101)
-    model = factory.build_model(short_name, pretrained=False)
-    metadata = factory.model_metadata(model)
-    raw_ckpt = checkpoints_dir / f"{short_name}_raw.pt"
-    torch.save(
-        {
-            **metadata,
-            "model_state_dict": model.state_dict(),
-            "best_val_roc_auc": 0.91,
-            "best_epoch": 3,
-        },
-        raw_ckpt,
-    )
-    exported = export_inference_checkpoint(
-        raw_ckpt,
-        output_path=checkpoints_dir / f"{short_name}_inference.pt",
-    )
-    raw_ckpt.unlink()
-    return exported
-
-
-def _request(app: Any, method: str, url: str, **kwargs: Any) -> httpx.Response:
-    async def _send() -> httpx.Response:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://testserver",
-        ) as client:
-            return await client.request(method, url, **kwargs)
-
-    return asyncio.run(_send())
+from tests._api_test_helpers import (
+    LOCKED_MODELS,
+    api_request as _request,
+    decode_base64_png as _decode_base64_png,
+    export_test_checkpoint as _export_test_checkpoint,
+)
 
 
 def _synthetic_image_bytes(
@@ -80,21 +47,11 @@ def _synthetic_image_bytes(
     return buf.getvalue()
 
 
-def _decode_base64_png(payload: str | None) -> Image.Image:
-    assert isinstance(payload, str) and len(payload) > 0
-    img = Image.open(io.BytesIO(base64.b64decode(payload)))
-    img.load()
-    assert img.format == "PNG"
-    assert img.mode == "RGB"
-    assert img.size == (256, 256)
-    return img
-
-
 @pytest.fixture(scope="module")
 def all_test_checkpoints(tmp_path_factory: pytest.TempPathFactory) -> Path:
     checkpoints_dir = tmp_path_factory.mktemp("phase5a_checkpoints")
     for short_name in LOCKED_MODELS:
-        _export_test_checkpoint(short_name, checkpoints_dir)
+        _export_test_checkpoint(short_name, checkpoints_dir, seed=101)
     return checkpoints_dir
 
 
@@ -246,6 +203,17 @@ def test_predict_rejects_invalid_uploads_and_missing_checkpoints(
         data={"model": "convnext_small", "xai": "none", "alpha": "1.5"},
     )
     assert resp_bad_alpha.status_code == 422
+
+    # Unknown XAI method -> 422 invalid_xai_method
+    resp_bad_xai = _request(
+        app,
+        "POST",
+        "/api/predict",
+        files={"file": ("ok.png", valid_bytes, "image/png")},
+        data={"model": "convnext_small", "xai": "invalid"},
+    )
+    assert resp_bad_xai.status_code == 422
+    assert resp_bad_xai.json()["error"] == "invalid_xai_method"
 
     # Warm convnext_small first, then request missing checkpoint -> 503 without losing cache
     assert (

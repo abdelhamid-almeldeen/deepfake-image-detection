@@ -7,14 +7,20 @@ import math
 from pathlib import Path
 import threading
 import time
-from typing import Any
+from typing import Any, Literal
 import warnings
 
 from PIL import Image, UnidentifiedImageError
 import torch
 import torch.nn as nn
 
-from src.app.schemas import HealthResponse, ModelStatusSchema, PredictResponse
+from src.app.schemas import (
+    ComparePredictResponse,
+    HealthResponse,
+    ModelStatusSchema,
+    PredictResponse,
+    UnavailableModelSchema,
+)
 from src.data.transforms import EnsureRGBSize
 from src.models import factory
 from src.xai import (
@@ -142,7 +148,6 @@ class InferenceService:
         self._lock = threading.RLock()
         self._cached_short_name: str | None = None
         self._cached_model: nn.Module | None = None
-        self._cached_metadata: dict[str, Any] | None = None
 
     @property
     def cached_model_name(self) -> str | None:
@@ -193,11 +198,30 @@ class InferenceService:
         old_model = self._cached_model
         self._cached_model = None
         self._cached_short_name = None
-        self._cached_metadata = None
         if old_model is not None:
             clear_model_gradients(old_model)
             del old_model
             cleanup_memory()
+
+    def _validate_common_params(self, xai: str, alpha: float) -> tuple[str, float]:
+        normalized_xai = str(xai).strip().lower()
+        if normalized_xai not in VALID_XAI_METHODS:
+            raise ServiceError(
+                status_code=422,
+                error="invalid_xai_method",
+                message=(
+                    f"Unsupported XAI method {xai!r}; expected one of {VALID_XAI_METHODS}."
+                ),
+            )
+
+        alpha_val = float(alpha)
+        if not math.isfinite(alpha_val) or not 0.0 <= alpha_val <= 1.0:
+            raise ServiceError(
+                status_code=422,
+                error="invalid_alpha",
+                message=f"alpha must be finite and within [0.0, 1.0]; got {alpha!r}.",
+            )
+        return normalized_xai, alpha_val
 
     def _validate_request(
         self,
@@ -214,15 +238,7 @@ class InferenceService:
                 message=str(exc),
             ) from exc
 
-        normalized_xai = str(xai).strip().lower()
-        if normalized_xai not in VALID_XAI_METHODS:
-            raise ServiceError(
-                status_code=422,
-                error="invalid_xai_method",
-                message=(
-                    f"Unsupported XAI method {xai!r}; expected one of {VALID_XAI_METHODS}."
-                ),
-            )
+        normalized_xai, alpha_val = self._validate_common_params(xai, alpha)
         if normalized_xai == "swin_attention" and spec.short_name != "swinv2_small":
             raise ServiceError(
                 status_code=422,
@@ -231,14 +247,6 @@ class InferenceService:
                     f"XAI method 'swin_attention' is only supported for 'swinv2_small', "
                     f"not {spec.short_name!r}."
                 ),
-            )
-
-        alpha_val = float(alpha)
-        if not math.isfinite(alpha_val) or not 0.0 <= alpha_val <= 1.0:
-            raise ServiceError(
-                status_code=422,
-                error="invalid_alpha",
-                message=f"alpha must be finite and within [0.0, 1.0]; got {alpha!r}.",
             )
 
         return spec, normalized_xai, alpha_val
@@ -260,7 +268,7 @@ class InferenceService:
 
         self._evict_locked()
         try:
-            model, metadata = factory.load_inference_checkpoint(
+            model, _metadata = factory.load_inference_checkpoint(
                 ckpt_path,
                 map_location=self.device,
             )
@@ -275,8 +283,131 @@ class InferenceService:
         model.eval()
         self._cached_short_name = spec.short_name
         self._cached_model = model
-        self._cached_metadata = metadata
         return model
+
+    def _generate_xai_result(
+        self,
+        *,
+        model: nn.Module,
+        spec: factory.ModelSpec,
+        image: Image.Image,
+        prepared: torch.Tensor,
+        predicted_class: int,
+        xai_method: str,
+        alpha: float,
+    ) -> XAIResult | None:
+        if xai_method == "none":
+            return None
+        try:
+            if xai_method == "gradcam":
+                return generate_gradcam(
+                    model,
+                    image,
+                    input_tensor=prepared,
+                    target_class=predicted_class,
+                    alpha=alpha,
+                    device=self.device,
+                )
+            if xai_method == "swin_attention":
+                return generate_swin_attention(
+                    model,
+                    image,
+                    input_tensor=prepared,
+                    alpha=alpha,
+                    device=self.device,
+                )
+        except Exception as exc:
+            raise ServiceError(
+                status_code=500,
+                error="xai_failed",
+                message=f"XAI ({xai_method}) generation failed for {spec.short_name!r}: {exc}",
+            ) from exc
+        raise ServiceError(
+            status_code=422,
+            error="invalid_xai_method",
+            message=f"Unsupported XAI method {xai_method!r}; expected one of {VALID_XAI_METHODS}.",
+        )
+
+    def _predict_locked(
+        self,
+        *,
+        spec: factory.ModelSpec,
+        image: Image.Image,
+        normalized_xai: str,
+        alpha_val: float,
+    ) -> PredictResponse:
+        model = self._get_or_load_model_locked(spec)
+        prepared: torch.Tensor | None = None
+        logits: torch.Tensor | None = None
+        xai_result: XAIResult | None = None
+        standardized_original: Image.Image | None = None
+        inference_latency_ms = 0.0
+        xai_latency_ms = 0.0
+        xai_peak_ram_mb = 0.0
+        original_b64: str | None = None
+        heatmap_b64: str | None = None
+        overlay_b64: str | None = None
+
+        with track_peak_ram() as mem:
+            try:
+                t0 = time.perf_counter()
+                prepared = prepare_input_tensor(model, image, device=self.device)
+                with torch.no_grad():
+                    logits = model(prepared)
+                    mem.sample()
+                    predicted_class, probabilities = build_prediction_summary(logits)
+                inference_latency_ms = float((time.perf_counter() - t0) * 1000.0)
+                del logits
+                logits = None
+
+                xai_result = self._generate_xai_result(
+                    model=model,
+                    spec=spec,
+                    image=image,
+                    prepared=prepared,
+                    predicted_class=predicted_class,
+                    xai_method=normalized_xai,
+                    alpha=alpha_val,
+                )
+
+                if xai_result is not None:
+                    xai_latency_ms = float(xai_result.latency_ms)
+                    xai_peak_ram_mb = float(xai_result.peak_ram_mb)
+                    standardized_original = EnsureRGBSize(factory.IMAGE_SIZE)(image)
+                    original_b64 = encode_png_base64(standardized_original)
+                    heatmap_b64 = encode_png_base64(xai_result.heatmap_image)
+                    overlay_b64 = encode_png_base64(xai_result.overlay_image)
+                    mem.sample()
+            finally:
+                if standardized_original is not None and standardized_original is not image:
+                    standardized_original.close()
+                if xai_result is not None:
+                    xai_result.heatmap_image.close()
+                    xai_result.overlay_image.close()
+                del prepared, logits, xai_result, standardized_original
+                clear_model_gradients(model)
+                cleanup_memory()
+                if count_registered_hooks(model) != 0:
+                    self._evict_locked()
+
+        peak_ram_mb = max(mem.peak_rss_mb, xai_peak_ram_mb)
+        predicted_label = factory.CLASS_NAMES[predicted_class]
+        confidence = max(probabilities["real"], probabilities["fake"])
+        return PredictResponse(
+            model=spec.short_name,  # type: ignore[arg-type]
+            model_name=spec.model_name,
+            predicted_class=predicted_label,  # type: ignore[arg-type]
+            probabilities=probabilities,  # type: ignore[arg-type]
+            confidence=confidence,
+            xai_method=normalized_xai,  # type: ignore[arg-type]
+            inference_latency_ms=round(inference_latency_ms, 3),
+            xai_latency_ms=round(xai_latency_ms, 3),
+            peak_ram_mb=round(peak_ram_mb, 2),
+            device=str(self.device),
+            original_base64=original_b64,
+            heatmap_base64=heatmap_b64,
+            overlay_base64=overlay_b64,
+        )
 
     def predict(
         self,
@@ -289,101 +420,115 @@ class InferenceService:
         """Run thread-safe single-model inference and optional on-demand XAI."""
 
         spec, normalized_xai, alpha_val = self._validate_request(model_id, xai, alpha)
+        with self._lock:
+            return self._predict_locked(
+                spec=spec,
+                image=image,
+                normalized_xai=normalized_xai,
+                alpha_val=alpha_val,
+            )
+
+    def predict_all(
+        self,
+        *,
+        image: Image.Image,
+        xai: str = "none",
+        alpha: float = 0.45,
+        source: Literal["upload", "sample"] = "upload",
+        sample_id: str | None = None,
+    ) -> ComparePredictResponse:
+        """Run sequential 3-model inference + optional Grad-CAM under strict Single-Model Cache."""
+
+        normalized_xai, alpha_val = self._validate_common_params(xai, alpha)
+        if normalized_xai == "swin_attention":
+            raise ServiceError(
+                status_code=422,
+                error="unsupported_xai_combination",
+                message=(
+                    "XAI method 'swin_attention' is only supported for 'swinv2_small', "
+                    "not when comparing all 3 models ('all'). Use 'gradcam' or 'none'."
+                ),
+            )
 
         with self._lock:
-            model = self._get_or_load_model_locked(spec)
-            prepared: torch.Tensor | None = None
-            logits: torch.Tensor | None = None
-            xai_result: XAIResult | None = None
-            standardized_original: Image.Image | None = None
-            inference_latency_ms = 0.0
-            xai_latency_ms = 0.0
-            xai_peak_ram_mb = 0.0
-            original_b64: str | None = None
-            heatmap_b64: str | None = None
-            overlay_b64: str | None = None
+            if not any(self.checkpoint_path(name).is_file() for name in factory.MODEL_SPECS):
+                raise ServiceError(
+                    status_code=503,
+                    error="checkpoint_unavailable",
+                    message=(
+                        f"No inference checkpoints (*_inference.pt) were found in "
+                        f"{self.checkpoints_dir}. Export or download checkpoints first."
+                    ),
+                )
 
-            with track_peak_ram() as mem:
-                try:
-                    t0 = time.perf_counter()
-                    prepared = prepare_input_tensor(model, image, device=self.device)
-                    with torch.no_grad():
-                        logits = model(prepared)
-                        mem.sample()
-                        predicted_class, probabilities = build_prediction_summary(logits)
-                    inference_latency_ms = float((time.perf_counter() - t0) * 1000.0)
-                    del logits
-                    logits = None
+            results: list[PredictResponse] = []
+            unavailable: list[UnavailableModelSchema] = []
 
-                    if normalized_xai == "gradcam":
-                        try:
-                            xai_result = generate_gradcam(
-                                model,
-                                image,
-                                input_tensor=prepared,
-                                target_class=predicted_class,
-                                alpha=alpha_val,
-                                device=self.device,
-                            )
-                        except Exception as exc:
-                            raise ServiceError(
-                                status_code=500,
-                                error="xai_failed",
-                                message=f"Grad-CAM generation failed for {spec.short_name!r}: {exc}",
-                            ) from exc
-                    elif normalized_xai == "swin_attention":
-                        try:
-                            xai_result = generate_swin_attention(
-                                model,
-                                image,
-                                input_tensor=prepared,
-                                alpha=alpha_val,
-                                device=self.device,
-                            )
-                        except Exception as exc:
-                            raise ServiceError(
-                                status_code=500,
-                                error="xai_failed",
-                                message=(
-                                    f"SwinV2 attention extraction failed for {spec.short_name!r}: {exc}"
+            with track_peak_ram() as overall_mem:
+                for short_name, spec in factory.MODEL_SPECS.items():
+                    self._evict_locked()
+                    ckpt_path = self.checkpoint_path(short_name)
+                    if not ckpt_path.is_file():
+                        unavailable.append(
+                            UnavailableModelSchema(
+                                model=short_name,  # type: ignore[arg-type]
+                                display_name=MODEL_DISPLAY_NAMES[short_name],
+                                model_name=spec.model_name,
+                                reason=(
+                                    f"Inference checkpoint {ckpt_path.name} not found in "
+                                    f"{self.checkpoints_dir}."
                                 ),
-                            ) from exc
+                            )
+                        )
+                        continue
 
-                    if xai_result is not None:
-                        xai_latency_ms = float(xai_result.latency_ms)
-                        xai_peak_ram_mb = float(xai_result.peak_ram_mb)
-                        standardized_original = EnsureRGBSize(factory.IMAGE_SIZE)(image)
-                        original_b64 = encode_png_base64(standardized_original)
-                        heatmap_b64 = encode_png_base64(xai_result.heatmap_image)
-                        overlay_b64 = encode_png_base64(xai_result.overlay_image)
-                        mem.sample()
-                finally:
-                    if standardized_original is not None:
-                        standardized_original.close()
-                    if xai_result is not None:
-                        xai_result.heatmap_image.close()
-                        xai_result.overlay_image.close()
-                    del prepared, logits, xai_result, standardized_original
-                    clear_model_gradients(model)
-                    cleanup_memory()
-                    if count_registered_hooks(model) != 0:
+                    try:
+                        item = self._predict_locked(
+                            spec=spec,
+                            image=image,
+                            normalized_xai=normalized_xai,
+                            alpha_val=alpha_val,
+                        )
+                        results.append(item)
+                    except ServiceError as exc:
+                        if exc.error in ("checkpoint_unavailable", "checkpoint_load_failed"):
+                            unavailable.append(
+                                UnavailableModelSchema(
+                                    model=short_name,  # type: ignore[arg-type]
+                                    display_name=MODEL_DISPLAY_NAMES[short_name],
+                                    model_name=spec.model_name,
+                                    reason=exc.message,
+                                )
+                            )
+                        else:
+                            raise
+                    finally:
                         self._evict_locked()
+                        overall_mem.sample()
 
-            peak_ram_mb = max(mem.peak_rss_mb, xai_peak_ram_mb)
-            predicted_label = factory.CLASS_NAMES[predicted_class]
-            confidence = max(probabilities["real"], probabilities["fake"])
-            return PredictResponse(
-                model=spec.short_name,  # type: ignore[arg-type]
-                model_name=spec.model_name,
-                predicted_class=predicted_label,  # type: ignore[arg-type]
-                probabilities=probabilities,  # type: ignore[arg-type]
-                confidence=confidence,
+            if not results:
+                raise ServiceError(
+                    status_code=503,
+                    error="checkpoint_unavailable",
+                    message="All candidate inference checkpoints failed to load.",
+                    detail=[entry.model_dump() for entry in unavailable],
+                )
+
+            total_inf = round(sum(item.inference_latency_ms for item in results), 3)
+            total_xai = round(sum(item.xai_latency_ms for item in results), 3)
+            peak_ram = round(
+                max([item.peak_ram_mb for item in results] + [overall_mem.peak_rss_mb]),
+                2,
+            )
+            return ComparePredictResponse(
+                model="all",
+                source=source,
+                sample_id=sample_id,
                 xai_method=normalized_xai,  # type: ignore[arg-type]
-                inference_latency_ms=round(inference_latency_ms, 3),
-                xai_latency_ms=round(xai_latency_ms, 3),
-                peak_ram_mb=round(peak_ram_mb, 2),
                 device=str(self.device),
-                original_base64=original_b64,
-                heatmap_base64=heatmap_b64,
-                overlay_base64=overlay_b64,
+                results=results,
+                unavailable_models=unavailable,
+                total_inference_latency_ms=total_inf,
+                total_xai_latency_ms=total_xai,
+                overall_peak_ram_mb=peak_ram,
             )
