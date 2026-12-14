@@ -25,11 +25,9 @@ export const FALLBACK_MODELS = [
   },
 ];
 
-export const MODEL_DISPLAY_MAP = {
-  efficientnetv2_m: "EfficientNetV2-M",
-  convnext_small: "ConvNeXt-Small",
-  swinv2_small: "SwinV2-Small",
-};
+export const MODEL_DISPLAY_MAP = Object.fromEntries(
+  FALLBACK_MODELS.map((model) => [model.short_name, model.display_name])
+);
 
 export const XAI_MODES = [
   {

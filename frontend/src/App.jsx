@@ -91,7 +91,7 @@ export default function App() {
   }, [selectedFile]);
 
   const executePrediction = useCallback(
-    async ({ file = null, sample = null, targetCompareAll = compareAll, targetXai = xaiMode }) => {
+    async ({ file = null, sample = null }) => {
       if (!file && !sample) {
         setErrorBanner({
           code: "no_input_selected",
@@ -101,9 +101,8 @@ export default function App() {
         return;
       }
 
-      const modelParam = targetCompareAll ? "all" : selectedModel;
-      const xaiParam =
-        targetCompareAll && targetXai === "swin_attention" ? "gradcam" : targetXai;
+      const modelParam = compareAll ? "all" : selectedModel;
+      const xaiParam = compareAll && xaiMode === "swin_attention" ? "gradcam" : xaiMode;
 
       setPredicting(true);
       setErrorBanner(null);

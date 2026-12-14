@@ -1,3 +1,4 @@
+import ActiveSampleStrip from "./ActiveSampleStrip.jsx";
 import ProbabilityBars from "./ProbabilityBars.jsx";
 import { XAI_LABEL_MAP, formatMb, formatMs, formatPct } from "../utils/format.js";
 
@@ -13,20 +14,7 @@ export default function TelemetryPanel({ result, activeSample }) {
         )}
       </div>
 
-      {activeSample && (
-        <div className="active-source-strip">
-          <span>
-            Active Curated Sample: <strong>{activeSample.id}</strong>
-          </span>
-          <span
-            className={`badge ${
-              activeSample.label_name === "fake" ? "badge-fake-soft" : "badge-ok"
-            }`}
-          >
-            Ground Truth: {activeSample.label_name.toUpperCase()}
-          </span>
-        </div>
-      )}
+      <ActiveSampleStrip activeSample={activeSample} prefix="Active Curated Sample" />
 
       {result ? (
         <div className="telemetry-content">

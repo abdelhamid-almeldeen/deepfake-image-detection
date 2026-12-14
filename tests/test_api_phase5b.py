@@ -7,15 +7,12 @@ checkpoints, synthetic PIL images, and Phase 3 curated sample fixtures.
 
 from __future__ import annotations
 
-import asyncio
-import base64
 import io
 import json
 from pathlib import Path
 from typing import Any
 import weakref
 
-import httpx
 import numpy as np
 import pytest
 import torch
@@ -24,44 +21,13 @@ from PIL import Image
 from src.app import inference_service as inference_service_module
 from src.app.main import create_app
 from src.models import factory
-from src.training.export import export_inference_checkpoint
-from src.xai import gradcam as gradcam_module
-from src.xai.memory_utils import count_registered_hooks, get_process_rss_mb
-
-LOCKED_MODELS = ("efficientnetv2_m", "convnext_small", "swinv2_small")
-
-
-def _export_test_checkpoint(short_name: str, checkpoints_dir: Path) -> Path:
-    torch.manual_seed(202)
-    model = factory.build_model(short_name, pretrained=False)
-    metadata = factory.model_metadata(model)
-    raw_ckpt = checkpoints_dir / f"{short_name}_raw.pt"
-    torch.save(
-        {
-            **metadata,
-            "model_state_dict": model.state_dict(),
-            "best_val_roc_auc": 0.92,
-            "best_epoch": 2,
-        },
-        raw_ckpt,
-    )
-    exported = export_inference_checkpoint(
-        raw_ckpt,
-        output_path=checkpoints_dir / f"{short_name}_inference.pt",
-    )
-    raw_ckpt.unlink()
-    return exported
-
-
-def _request(app: Any, method: str, url: str, **kwargs: Any) -> httpx.Response:
-    async def _send() -> httpx.Response:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://testserver",
-        ) as client:
-            return await client.request(method, url, **kwargs)
-
-    return asyncio.run(_send())
+from src.xai.memory_utils import cleanup_memory, count_registered_hooks, get_process_rss_mb
+from tests._api_test_helpers import (
+    LOCKED_MODELS,
+    api_request as _request,
+    decode_base64_png as _decode_base64_png,
+    export_test_checkpoint as _export_test_checkpoint,
+)
 
 
 def _write_synthetic_png(path: Path, *, seed: int, size: tuple[int, int] = (256, 256)) -> bytes:
@@ -74,16 +40,6 @@ def _write_synthetic_png(path: Path, *, seed: int, size: tuple[int, int] = (256,
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
     return raw
-
-
-def _decode_base64_png(payload: str | None) -> Image.Image:
-    assert isinstance(payload, str) and len(payload) > 0
-    img = Image.open(io.BytesIO(base64.b64decode(payload)))
-    img.load()
-    assert img.format == "PNG"
-    assert img.mode == "RGB"
-    assert img.size == (256, 256)
-    return img
 
 
 def _build_curated_samples_dir(base_dir: Path) -> Path:
@@ -205,6 +161,52 @@ def test_samples_listing_and_graceful_empty_degradation(
     assert first["height"] == 256
     assert first["category"] == "clear"
     assert "convnext_small" in first["predictions"]
+
+    # 4. Malformed entries (e.g., invalid label, boolean label, non-positive dims, bad label_name)
+    # are skipped gracefully without crashing GET /api/samples with 500.
+    index_path = samples_dir / "index.json"
+    malformed_payload = json.loads(index_path.read_text(encoding="utf-8"))
+    malformed_payload["samples"].extend(
+        [
+            {
+                "id": "bad_label_out_of_range",
+                "label": 2,
+                "label_name": "fake",
+                "filename": "real_001.png",
+                "width": 256,
+                "height": 256,
+            },
+            {
+                "id": "bad_bool_label",
+                "label": True,
+                "filename": "real_001.png",
+                "width": 256,
+                "height": 256,
+            },
+            {
+                "id": "bad_zero_width",
+                "label": 0,
+                "label_name": "real",
+                "filename": "real_001.png",
+                "width": 0,
+                "height": 256,
+            },
+            {
+                "id": "bad_label_name",
+                "label": 0,
+                "label_name": "wrong",
+                "filename": "real_001.png",
+                "width": 256,
+                "height": 256,
+            },
+        ]
+    )
+    index_path.write_text(json.dumps(malformed_payload), encoding="utf-8")
+    resp_filtered = _request(app_ok, "GET", "/api/samples")
+    assert resp_filtered.status_code == 200
+    filtered_body = resp_filtered.json()
+    assert filtered_body["count"] == 2
+    assert [item["id"] for item in filtered_body["samples"]] == ["real_001", "fake_001"]
 
 
 def test_sample_image_serving_unknown_and_path_traversal(
@@ -503,7 +505,21 @@ def test_predict_all_single_model_cache_hooks_and_bounded_rss(
         device="cpu",
     )
 
-    rss_samples: list[float] = []
+    # Warm up one full 3-model Grad-CAM pass before measuring steady-state RSS delta.
+    warmup_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"sample_id": "real_001", "model": "all", "xai": "gradcam"},
+    )
+    assert warmup_resp.status_code == 200
+    assert len(_alive_models()) <= 1
+    assert _request(app, "GET", "/api/health").json()["cached_model"] is None
+    cleanup_memory()
+    baseline_rss = get_process_rss_mb()
+    assert baseline_rss > 0.0
+
+    steady_rss_samples: list[float] = []
     for _run in range(2):
         resp = _request(
             app,
@@ -514,14 +530,13 @@ def test_predict_all_single_model_cache_hooks_and_bounded_rss(
         assert resp.status_code == 200
         assert len(_alive_models()) <= 1
         assert _request(app, "GET", "/api/health").json()["cached_model"] is None
-        rss_samples.append(get_process_rss_mb())
+        steady_rss_samples.append(get_process_rss_mb())
 
-    assert [name for name, _ in loaded_refs] == list(LOCKED_MODELS) * 2
+    assert [name for name, _ in loaded_refs] == list(LOCKED_MODELS) * 3
     assert max_simultaneous_live["value"] == 1
-    assert cleanup_calls["count"] >= 6
-    assert hook_checks == [(1, 0)] * 6
-    # Second sequential 3-model + Grad-CAM run must stay bounded relative to first run.
-    assert rss_samples[1] - rss_samples[0] < 150.0
+    assert cleanup_calls["count"] >= 9
+    assert hook_checks == [(1, 0)] * 9
+    assert all(rss - baseline_rss < 150.0 for rss in steady_rss_samples)
 
     # Forced XAI failure on the 2nd model must still release hooks, grads, and cached refs.
     seen_models_hooks: list[int] = []
@@ -535,7 +550,7 @@ def test_predict_all_single_model_cache_hooks_and_bounded_rss(
     monkeypatch.setattr(inference_service_module, "clear_model_gradients", _checking_clear_grads)
 
     def _boom_on_second(model: torch.nn.Module, *args: Any, **kwargs: Any):
-        if len(loaded_refs) == 8:  # 6 from 2 runs + efficientnetv2_m (7) + convnext_small (8)
+        if len(loaded_refs) == 11:  # 9 from 3 passes + efficientnetv2_m (10) + convnext_small (11)
             raise RuntimeError("injected mid-comparison XAI failure")
         return real_gradcam(model, *args, **kwargs)
 

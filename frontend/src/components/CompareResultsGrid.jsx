@@ -1,3 +1,4 @@
+import ActiveSampleStrip from "./ActiveSampleStrip.jsx";
 import ProbabilityBars from "./ProbabilityBars.jsx";
 import { XAI_LABEL_MAP, formatMb, formatMs, formatPct, modelDisplayName } from "../utils/format.js";
 
@@ -16,21 +17,7 @@ export default function CompareResultsGrid({ compareResult, activeSample }) {
         </span>
       </div>
 
-      {activeSample && (
-        <div className="active-source-strip">
-          <span>
-            Curated Sample: <strong>{activeSample.id}</strong>
-            {activeSample.category ? ` (${activeSample.category})` : ""}
-          </span>
-          <span
-            className={`badge ${
-              activeSample.label_name === "fake" ? "badge-fake-soft" : "badge-ok"
-            }`}
-          >
-            Ground Truth: {activeSample.label_name.toUpperCase()}
-          </span>
-        </div>
-      )}
+      <ActiveSampleStrip activeSample={activeSample} prefix="Curated Sample" />
 
       <div className="metrics-grid compare-summary-grid">
         <div className="metric-card">

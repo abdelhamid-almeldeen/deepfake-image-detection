@@ -1,5 +1,16 @@
 import { XAI_LABEL_MAP, modelDisplayName, toPngDataUrl } from "../utils/format.js";
 
+function OriginalStageFigure({ originalUrl }) {
+  return (
+    <figure className="image-frame">
+      <div className="square-stage">
+        <img src={originalUrl} alt="Standardized 256x256 original input" />
+      </div>
+      <figcaption>Standardized Original (256×256 RGB)</figcaption>
+    </figure>
+  );
+}
+
 function BlendedSquareStage({ originalUrl, heatmapUrl, opacity, label }) {
   return (
     <div className="square-stage blended-stage">
@@ -67,12 +78,7 @@ export default function XaiViewer({
 
       {isCompareMode && hasAnyXai ? (
         <div className="compare-xai-grid">
-          <figure className="image-frame">
-            <div className="square-stage">
-              <img src={sharedCompareOriginalUrl} alt="Standardized 256x256 original input" />
-            </div>
-            <figcaption>Standardized Original (256×256 RGB)</figcaption>
-          </figure>
+          <OriginalStageFigure originalUrl={sharedCompareOriginalUrl} />
 
           {compareItemsWithMaps.map((item) => (
             <figure key={item.model} className="image-frame">
@@ -92,12 +98,7 @@ export default function XaiViewer({
         </div>
       ) : !isCompareMode && hasSingleXai ? (
         <div className="side-by-side-grid">
-          <figure className="image-frame">
-            <div className="square-stage">
-              <img src={singleOriginalUrl} alt="Standardized 256x256 original input" />
-            </div>
-            <figcaption>Standardized Original (256×256 RGB)</figcaption>
-          </figure>
+          <OriginalStageFigure originalUrl={singleOriginalUrl} />
 
           <figure className="image-frame">
             <BlendedSquareStage

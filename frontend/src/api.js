@@ -26,13 +26,13 @@ async function parseErrorResponse(response) {
   }
 }
 
-export async function fetchHealth() {
+async function requestJson(url, options, fallbackErrorMessage) {
   let response;
   try {
-    response = await fetch("/api/health");
+    response = await fetch(url, options);
   } catch (err) {
     throw new ApiError(
-      `Unable to reach FastAPI backend (/api/health): ${err?.message || "network error"}.`,
+      `${fallbackErrorMessage}: ${err?.message || "network error"}.`,
       { code: "network_error" }
     );
   }
@@ -42,20 +42,12 @@ export async function fetchHealth() {
   return response.json();
 }
 
+export async function fetchHealth() {
+  return requestJson("/api/health", undefined, "Unable to reach FastAPI backend (/api/health)");
+}
+
 export async function fetchSamples() {
-  let response;
-  try {
-    response = await fetch("/api/samples");
-  } catch (err) {
-    throw new ApiError(
-      `Unable to load curated samples (/api/samples): ${err?.message || "network error"}.`,
-      { code: "network_error" }
-    );
-  }
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
-  }
-  return response.json();
+  return requestJson("/api/samples", undefined, "Unable to load curated samples (/api/samples)");
 }
 
 export async function runPrediction({ file = null, sampleId = null, model, xai, alpha = 0.45 }) {
@@ -69,20 +61,12 @@ export async function runPrediction({ file = null, sampleId = null, model, xai, 
   formData.append("xai", xai);
   formData.append("alpha", String(alpha));
 
-  let response;
-  try {
-    response = await fetch("/api/predict", {
+  return requestJson(
+    "/api/predict",
+    {
       method: "POST",
       body: formData,
-    });
-  } catch (err) {
-    throw new ApiError(
-      `Prediction request failed to reach backend: ${err?.message || "network error"}.`,
-      { code: "network_error" }
-    );
-  }
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
-  }
-  return response.json();
+    },
+    "Prediction request failed to reach backend"
+  );
 }

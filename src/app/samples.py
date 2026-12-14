@@ -106,25 +106,58 @@ def load_samples_catalog(samples_dir: Path) -> SamplesResponse:
         try:
             clean_id = validate_sample_id(raw_id)
             _resolve_contained_path(samples_dir, raw_filename)
-        except ServiceError:
-            continue
 
-        label_int = int(entry.get("label", 0))
-        label_name = str(entry.get("label_name") or factory.CLASS_NAMES[label_int])
-        items.append(
-            SampleItemSchema(
-                id=clean_id,
-                sample_id=entry.get("sample_id"),
-                label=label_int,
-                label_name=label_name,  # type: ignore[arg-type]
-                filename=raw_filename,
-                image_url=f"/api/samples/{clean_id}/image",
-                width=int(entry.get("width", factory.IMAGE_SIZE)),
-                height=int(entry.get("height", factory.IMAGE_SIZE)),
-                category=entry.get("category"),
-                predictions=dict(entry.get("predictions") or {}),
+            raw_label = entry.get("label", 0)
+            if isinstance(raw_label, bool):
+                raise ValueError("Boolean label is invalid.")
+            label_int = int(raw_label)
+            if label_int not in (0, 1):
+                raise ValueError(f"Invalid binary label {label_int!r}.")
+
+            expected_label_name = factory.CLASS_NAMES[label_int]
+            raw_label_name = entry.get("label_name")
+            if raw_label_name is None or raw_label_name == "":
+                label_name = expected_label_name
+            else:
+                if not isinstance(raw_label_name, str) or raw_label_name != expected_label_name:
+                    raise ValueError(
+                        f"Mismatched label_name {raw_label_name!r} for label {label_int}."
+                    )
+                label_name = raw_label_name
+
+            raw_width = entry.get("width", factory.IMAGE_SIZE)
+            raw_height = entry.get("height", factory.IMAGE_SIZE)
+            if isinstance(raw_width, bool) or isinstance(raw_height, bool):
+                raise ValueError("Boolean dimensions are invalid.")
+            width = int(raw_width)
+            height = int(raw_height)
+            if width <= 0 or height <= 0:
+                raise ValueError(f"Non-positive sample dimensions: {width}x{height}.")
+
+            raw_predictions = entry.get("predictions")
+            if raw_predictions is None:
+                predictions: dict[str, Any] = {}
+            elif isinstance(raw_predictions, dict):
+                predictions = dict(raw_predictions)
+            else:
+                raise ValueError("Sample predictions field must be a mapping.")
+
+            items.append(
+                SampleItemSchema(
+                    id=clean_id,
+                    sample_id=entry.get("sample_id"),
+                    label=label_int,
+                    label_name=label_name,  # type: ignore[arg-type]
+                    filename=raw_filename,
+                    image_url=f"/api/samples/{clean_id}/image",
+                    width=width,
+                    height=height,
+                    category=entry.get("category"),
+                    predictions=predictions,
+                )
             )
-        )
+        except (ServiceError, TypeError, ValueError):
+            continue
 
     return SamplesResponse(
         generated_at=payload.get("generated_at"),
