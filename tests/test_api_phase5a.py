@@ -247,6 +247,17 @@ def test_predict_rejects_invalid_uploads_and_missing_checkpoints(
     )
     assert resp_bad_alpha.status_code == 422
 
+    # Unknown XAI method -> 422 invalid_xai_method
+    resp_bad_xai = _request(
+        app,
+        "POST",
+        "/api/predict",
+        files={"file": ("ok.png", valid_bytes, "image/png")},
+        data={"model": "convnext_small", "xai": "invalid"},
+    )
+    assert resp_bad_xai.status_code == 422
+    assert resp_bad_xai.json()["error"] == "invalid_xai_method"
+
     # Warm convnext_small first, then request missing checkpoint -> 503 without losing cache
     assert (
         _request(

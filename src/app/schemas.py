@@ -58,6 +58,61 @@ class PredictResponse(BaseModel):
     overlay_base64: str | None = None
 
 
+class UnavailableModelSchema(BaseModel):
+    """Actionable explanation for a locked model omitted from a 3-model comparison."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: ModelShortName
+    display_name: str
+    model_name: str
+    reason: str
+
+
+class ComparePredictResponse(BaseModel):
+    """Response payload for sequential 3-model ``POST /api/predict`` (``model='all'``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: Literal["all"] = "all"
+    source: Literal["upload", "sample"]
+    sample_id: str | None = None
+    xai_method: Literal["none", "gradcam"]
+    device: str
+    results: list[PredictResponse]
+    unavailable_models: list[UnavailableModelSchema]
+    total_inference_latency_ms: float = Field(ge=0.0)
+    total_xai_latency_ms: float = Field(ge=0.0)
+    overall_peak_ram_mb: float = Field(ge=0.0)
+
+
+class SampleItemSchema(BaseModel):
+    """Metadata for a curated held-out test sample returned by ``GET /api/samples``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    sample_id: str | None = None
+    label: int = Field(ge=0, le=1)
+    label_name: PredictedClass
+    filename: str
+    image_url: str
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    category: str | None = None
+    predictions: dict[str, Any] = Field(default_factory=dict)
+
+
+class SamplesResponse(BaseModel):
+    """Response payload for ``GET /api/samples``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    generated_at: str | None = None
+    count: int = Field(ge=0)
+    samples: list[SampleItemSchema]
+
+
 class ErrorResponse(BaseModel):
     """Structured error payload for 4xx/503 responses."""
 

@@ -11,6 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import torch
 
 from src.app.inference_service import (
@@ -18,10 +19,18 @@ from src.app.inference_service import (
     ServiceError,
     decode_uploaded_image,
 )
-from src.app.schemas import ErrorResponse, HealthResponse, PredictResponse
+from src.app.samples import load_samples_catalog, resolve_sample_image_path
+from src.app.schemas import (
+    ComparePredictResponse,
+    ErrorResponse,
+    HealthResponse,
+    PredictResponse,
+    SamplesResponse,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CHECKPOINTS_DIR = REPO_ROOT / "artifacts" / "checkpoints"
+DEFAULT_SAMPLES_DIR = REPO_ROOT / "artifacts" / "samples"
 DEFAULT_FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
 DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 DEFAULT_MAX_IMAGE_PIXELS = 25_000_000
@@ -52,6 +61,7 @@ async def _read_upload_bounded(file: UploadFile, max_upload_bytes: int) -> bytes
 def create_app(
     *,
     checkpoints_dir: str | Path | None = None,
+    samples_dir: str | Path | None = None,
     frontend_dist_dir: str | Path | None = None,
     device: str | torch.device | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
@@ -63,6 +73,11 @@ def create_app(
         checkpoints_dir
         if checkpoints_dir is not None
         else os.environ.get("DEEPFAKE_CHECKPOINTS_DIR", DEFAULT_CHECKPOINTS_DIR)
+    )
+    resolved_samples = Path(
+        samples_dir
+        if samples_dir is not None
+        else os.environ.get("DEEPFAKE_SAMPLES_DIR", DEFAULT_SAMPLES_DIR)
     )
     resolved_frontend_dist = Path(
         frontend_dist_dir
@@ -88,6 +103,7 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.inference_service = service
+    application.state.samples_dir = resolved_samples
     application.state.frontend_dist_dir = resolved_frontend_dist
     application.state.max_upload_bytes = int(max_upload_bytes)
     application.state.max_image_pixels = int(max_image_pixels)
@@ -118,8 +134,11 @@ def create_app(
         )
         return JSONResponse(status_code=422, content=payload.model_dump())
 
-    @application.exception_handler(HTTPException)
-    async def handle_http_exception(_request: Request, exc: HTTPException) -> JSONResponse:
+    @application.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        _request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
         detail_text = exc.detail if isinstance(exc.detail, str) else "HTTP error"
         payload = ErrorResponse(
             error=f"http_{exc.status_code}",
@@ -132,20 +151,66 @@ def create_app(
     def get_health() -> HealthResponse:
         return service.health()
 
-    @application.post("/api/predict", response_model=PredictResponse)
+    @application.get("/api/samples", response_model=SamplesResponse)
+    def get_samples() -> SamplesResponse:
+        return load_samples_catalog(resolved_samples)
+
+    @application.get("/api/samples/{sample_id}/image")
+    def get_sample_image(sample_id: str) -> FileResponse:
+        image_path = resolve_sample_image_path(resolved_samples, sample_id)
+        return FileResponse(image_path, media_type="image/png")
+
+    @application.post("/api/predict", response_model=PredictResponse | ComparePredictResponse)
     async def post_predict(
-        file: UploadFile = File(...),
+        file: UploadFile | None = File(None),
+        sample_id: str | None = Form(None),
         model: str = Form(...),
         xai: str = Form("none"),
         alpha: float = Form(0.45),
-    ) -> PredictResponse:
+    ) -> PredictResponse | ComparePredictResponse:
+        normalized_sample_id = (
+            sample_id.strip() if sample_id is not None and sample_id.strip() else None
+        )
         try:
-            raw_bytes = await _read_upload_bounded(file, max_upload_bytes)
+            if file is not None and normalized_sample_id is not None:
+                raise ServiceError(
+                    status_code=422,
+                    error="ambiguous_input_source",
+                    message="Provide either an uploaded 'file' or a 'sample_id', not both.",
+                )
+            if file is None and normalized_sample_id is None:
+                raise ServiceError(
+                    status_code=422,
+                    error="missing_input_source",
+                    message="Provide either an uploaded 'file' or a curated 'sample_id'.",
+                )
+
+            if file is not None:
+                raw_bytes = await _read_upload_bounded(file, max_upload_bytes)
+                source_kind = "upload"
+            else:
+                assert normalized_sample_id is not None
+                sample_path = resolve_sample_image_path(
+                    resolved_samples,
+                    normalized_sample_id,
+                )
+                raw_bytes = sample_path.read_bytes()
+                source_kind = "sample"
         finally:
-            await file.close()
+            if file is not None:
+                await file.close()
 
         image = decode_uploaded_image(raw_bytes, max_image_pixels=max_image_pixels)
         try:
+            if model.strip().lower() == "all":
+                return await run_in_threadpool(
+                    service.predict_all,
+                    image=image,
+                    xai=xai,
+                    alpha=alpha,
+                    source=source_kind,
+                    sample_id=normalized_sample_id,
+                )
             return await run_in_threadpool(
                 service.predict,
                 image=image,
