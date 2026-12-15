@@ -1,0 +1,589 @@
+{
+  "generated_at": "2026-12-15T02:57:14.766051+00:00",
+  "measurement_protocol": {
+    "server": "single-process uvicorn src.app.main:app on http://127.0.0.1:8000 (no Node.js)",
+    "warmup_iterations_per_mode": 1,
+    "measured_iterations_per_config": 5,
+    "stability_iterations": 10,
+    "primary_sample_id": "fake_001",
+    "stability_sample_ids": [
+      "fake_001",
+      "real_001"
+    ],
+    "initial_idle_ram_mb": 352.86
+  },
+  "hardware": {
+    "os": "macOS 27.2.1",
+    "machine": "arm64",
+    "chip": "Apple M2",
+    "total_ram_gb": 8.0,
+    "python_version": "3.12.15",
+    "torch_version": "2.15.0",
+    "timm_version": "1.0.32",
+    "active_device": "mps",
+    "mps_available": true,
+    "image_size": 256
+  },
+  "cold_load_ms": {
+    "efficientnetv2_m": {
+      "first_request_http_ms": 2371.453,
+      "first_inference_latency_ms": 390.202,
+      "estimated_checkpoint_load_and_evict_ms": 1981.251,
+      "peak_ram_mb": 552.39,
+      "post_health_ram_mb": 525.98,
+      "cached_model": "efficientnetv2_m"
+    },
+    "convnext_small": {
+      "first_request_http_ms": 1026.056,
+      "first_inference_latency_ms": 91.563,
+      "estimated_checkpoint_load_and_evict_ms": 934.493,
+      "peak_ram_mb": 712.36,
+      "post_health_ram_mb": 534.38,
+      "cached_model": "convnext_small"
+    },
+    "swinv2_small": {
+      "first_request_http_ms": 1156.81,
+      "first_inference_latency_ms": 88.278,
+      "estimated_checkpoint_load_and_evict_ms": 1068.532,
+      "peak_ram_mb": 600.39,
+      "post_health_ram_mb": 599.25,
+      "cached_model": "swinv2_small"
+    }
+  },
+  "warm_steady_state": {
+    "single_model_none": {
+      "efficientnetv2_m": {
+        "iterations": 5,
+        "sample_id": "fake_001",
+        "prediction": {
+          "predicted_class": "real",
+          "confidence": 0.6535
+        },
+        "inference_latency_ms": {
+          "mean": 151.644,
+          "min": 148.338,
+          "max": 153.843
+        },
+        "xai_latency_ms": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_ram_mb": {
+          "mean": 527.12,
+          "min": 527.05,
+          "max": 527.17
+        },
+        "http_roundtrip_ms": {
+          "mean": 232.165,
+          "min": 227.398,
+          "max": 239.28
+        },
+        "post_health_ram_mb": {
+          "mean": 527.12,
+          "min": 527.05,
+          "max": 527.17
+        }
+      },
+      "convnext_small": {
+        "iterations": 5,
+        "sample_id": "fake_001",
+        "prediction": {
+          "predicted_class": "fake",
+          "confidence": 0.928
+        },
+        "inference_latency_ms": {
+          "mean": 52.63,
+          "min": 50.629,
+          "max": 54.466
+        },
+        "xai_latency_ms": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_ram_mb": {
+          "mean": 534.38,
+          "min": 534.38,
+          "max": 534.38
+        },
+        "http_roundtrip_ms": {
+          "mean": 117.208,
+          "min": 115.195,
+          "max": 118.441
+        },
+        "post_health_ram_mb": {
+          "mean": 534.38,
+          "min": 534.38,
+          "max": 534.38
+        }
+      },
+      "swinv2_small": {
+        "iterations": 5,
+        "sample_id": "fake_001",
+        "prediction": {
+          "predicted_class": "fake",
+          "confidence": 0.9742
+        },
+        "inference_latency_ms": {
+          "mean": 66.66,
+          "min": 52.91,
+          "max": 115.104
+        },
+        "xai_latency_ms": {
+          "mean": 0.0,
+          "min": 0.0,
+          "max": 0.0
+        },
+        "peak_ram_mb": {
+          "mean": 593.316,
+          "min": 591.28,
+          "max": 599.28
+        },
+        "http_roundtrip_ms": {
+          "mean": 131.514,
+          "min": 117.209,
+          "max": 181.839
+        },
+        "post_health_ram_mb": {
+          "mean": 591.7,
+          "min": 591.22,
+          "max": 592.38
+        }
+      }
+    },
+    "single_model_gradcam": {
+      "efficientnetv2_m": {
+        "iterations": 5,
+        "sample_id": "fake_001",
+        "cold_first_xai_pass_ms": 757.81,
+        "cold_first_gradcam_http_ms": 2259.984,
+        "inference_latency_ms": {
+          "mean": 155.861,
+          "min": 140.481,
+          "max": 172.194
+        },
+        "xai_latency_ms": {
+          "mean": 581.669,
+          "min": 548.307,
+          "max": 661.665
+        },
+        "peak_ram_mb": {
+          "mean": 531.814,
+          "min": 531.38,
+          "max": 532.44
+        },
+        "http_roundtrip_ms": {
+          "mean": 813.874,
+          "min": 769.152,
+          "max": 913.505
+        },
+        "post_health_ram_mb": {
+          "mean": 531.156,
+          "min": 529.86,
+          "max": 532.31
+        }
+      },
+      "convnext_small": {
+        "iterations": 5,
+        "sample_id": "fake_001",
+        "cold_first_xai_pass_ms": 344.588,
+        "cold_first_gradcam_http_ms": 1301.576,
+        "inference_latency_ms": {
+          "mean": 50.492,
+          "min": 49.57,
+          "max": 51.1
+        },
+        "xai_latency_ms": {
+          "mean": 273.467,
+          "min": 268.287,
+          "max": 284.876
+        },
+        "peak_ram_mb": {
+          "mean": 539.838,
+          "min": 539.08,
+          "max": 542.36
+        },
+        "http_roundtrip_ms": {
+          "mean": 395.535,
+          "min": 388.876,
+          "max": 407.182
+        },
+        "post_health_ram_mb": {
+          "mean": 539.156,
+          "min": 539.08,
+          "max": 539.25
+        }
+      },
+      "swinv2_small": {
+        "iterations": 5,
+        "sample_id": "fake_001",
+        "cold_first_xai_pass_ms": 375.55,
+        "cold_first_gradcam_http_ms": 1397.846,
+        "inference_latency_ms": {
+          "mean": 59.409,
+          "min": 52.712,
+          "max": 67.29
+        },
+        "xai_latency_ms": {
+          "mean": 296.662,
+          "min": 290.208,
+          "max": 302.618
+        },
+        "peak_ram_mb": {
+          "mean": 566.524,
+          "min": 457.31,
+          "max": 601.09
+        },
+        "http_roundtrip_ms": {
+          "mean": 426.585,
+          "min": 418.545,
+          "max": 440.752
+        },
+        "post_health_ram_mb": {
+          "mean": 537.74,
+          "min": 457.17,
+          "max": 599.05
+        }
+      }
+    },
+    "single_model_swin_attention": {
+      "model": "swinv2_small",
+      "iterations": 5,
+      "sample_id": "fake_001",
+      "cold_first_xai_pass_ms": 102.084,
+      "cold_first_http_ms": 241.764,
+      "inference_latency_ms": {
+        "mean": 61.097,
+        "min": 56.599,
+        "max": 66.301
+      },
+      "xai_latency_ms": {
+        "mean": 102.622,
+        "min": 101.447,
+        "max": 103.368
+      },
+      "peak_ram_mb": {
+        "mean": 457.19,
+        "min": 457.19,
+        "max": 457.19
+      },
+      "http_roundtrip_ms": {
+        "mean": 238.025,
+        "min": 232.58,
+        "max": 245.648
+      },
+      "post_health_ram_mb": {
+        "mean": 457.19,
+        "min": 457.19,
+        "max": 457.19
+      }
+    }
+  },
+  "sequential_3_model_comparison": {
+    "none": {
+      "iterations": 5,
+      "sample_id": "fake_001",
+      "total_inference_latency_ms": {
+        "mean": 287.031,
+        "min": 281.626,
+        "max": 295.529
+      },
+      "total_xai_latency_ms": {
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "overall_peak_ram_mb": {
+        "mean": 554.152,
+        "min": 499.84,
+        "max": 627.2
+      },
+      "http_roundtrip_ms": {
+        "mean": 3376.597,
+        "min": 3319.289,
+        "max": 3448.677
+      },
+      "post_health_ram_mb": {
+        "mean": 506.53,
+        "min": 438.56,
+        "max": 627.2
+      },
+      "per_model_breakdown": {
+        "efficientnetv2_m": {
+          "inference_latency_ms": {
+            "mean": 164.793,
+            "min": 159.25,
+            "max": 169.862
+          },
+          "xai_latency_ms": {
+            "mean": 0.0,
+            "min": 0.0,
+            "max": 0.0
+          },
+          "peak_ram_mb": {
+            "mean": 517.712,
+            "min": 482.81,
+            "max": 589.39
+          }
+        },
+        "convnext_small": {
+          "inference_latency_ms": {
+            "mean": 60.01,
+            "min": 53.88,
+            "max": 67.883
+          },
+          "xai_latency_ms": {
+            "mean": 0.0,
+            "min": 0.0,
+            "max": 0.0
+          },
+          "peak_ram_mb": {
+            "mean": 528.024,
+            "min": 479.3,
+            "max": 624.05
+          }
+        },
+        "swinv2_small": {
+          "inference_latency_ms": {
+            "mean": 62.227,
+            "min": 56.258,
+            "max": 65.207
+          },
+          "xai_latency_ms": {
+            "mean": 0.0,
+            "min": 0.0,
+            "max": 0.0
+          },
+          "peak_ram_mb": {
+            "mean": 511.388,
+            "min": 445.94,
+            "max": 627.2
+          }
+        }
+      }
+    },
+    "gradcam": {
+      "iterations": 5,
+      "sample_id": "fake_001",
+      "total_inference_latency_ms": {
+        "mean": 286.028,
+        "min": 266.323,
+        "max": 323.138
+      },
+      "total_xai_latency_ms": {
+        "mean": 1200.464,
+        "min": 1147.955,
+        "max": 1264.126
+      },
+      "overall_peak_ram_mb": {
+        "mean": 618.514,
+        "min": 593.23,
+        "max": 637.67
+      },
+      "http_roundtrip_ms": {
+        "mean": 4637.457,
+        "min": 4459.215,
+        "max": 4729.936
+      },
+      "post_health_ram_mb": {
+        "mean": 520.466,
+        "min": 392.62,
+        "max": 587.38
+      },
+      "per_model_breakdown": {
+        "efficientnetv2_m": {
+          "inference_latency_ms": {
+            "mean": 159.74,
+            "min": 151.162,
+            "max": 163.266
+          },
+          "xai_latency_ms": {
+            "mean": 600.845,
+            "min": 568.38,
+            "max": 619.03
+          },
+          "peak_ram_mb": {
+            "mean": 614.396,
+            "min": 593.23,
+            "max": 637.67
+          }
+        },
+        "convnext_small": {
+          "inference_latency_ms": {
+            "mean": 58.575,
+            "min": 56.04,
+            "max": 62.047
+          },
+          "xai_latency_ms": {
+            "mean": 280.063,
+            "min": 266.609,
+            "max": 292.652
+          },
+          "peak_ram_mb": {
+            "mean": 584.388,
+            "min": 580.06,
+            "max": 599.58
+          }
+        },
+        "swinv2_small": {
+          "inference_latency_ms": {
+            "mean": 67.713,
+            "min": 56.267,
+            "max": 101.568
+          },
+          "xai_latency_ms": {
+            "mean": 319.556,
+            "min": 286.991,
+            "max": 356.183
+          },
+          "peak_ram_mb": {
+            "mean": 598.732,
+            "min": 581.59,
+            "max": 622.55
+          }
+        }
+      }
+    }
+  },
+  "repeated_xai_stability": {
+    "rss_start_mb": 580.56,
+    "rss_end_mb": 393.08,
+    "max_rss_mb": 604.52,
+    "min_rss_mb": 391.91,
+    "net_drift_mb": -187.48,
+    "max_cached_models_observed": 1,
+    "series": [
+      {
+        "step": 1,
+        "model": "efficientnetv2_m",
+        "xai": "gradcam",
+        "sample_id": "fake_001",
+        "predicted_class": "real",
+        "inference_latency_ms": 168.954,
+        "xai_latency_ms": 613.169,
+        "http_roundtrip_ms": 2011.576,
+        "peak_ram_mb": 596.02,
+        "post_health_ram_mb": 394.59,
+        "cached_model": "efficientnetv2_m"
+      },
+      {
+        "step": 2,
+        "model": "convnext_small",
+        "xai": "gradcam",
+        "sample_id": "real_001",
+        "predicted_class": "real",
+        "inference_latency_ms": 59.096,
+        "xai_latency_ms": 268.571,
+        "http_roundtrip_ms": 1262.609,
+        "peak_ram_mb": 581.59,
+        "post_health_ram_mb": 513.98,
+        "cached_model": "convnext_small"
+      },
+      {
+        "step": 3,
+        "model": "swinv2_small",
+        "xai": "gradcam",
+        "sample_id": "fake_001",
+        "predicted_class": "fake",
+        "inference_latency_ms": 61.405,
+        "xai_latency_ms": 304.712,
+        "http_roundtrip_ms": 1268.08,
+        "peak_ram_mb": 587.45,
+        "post_health_ram_mb": 553.95,
+        "cached_model": "swinv2_small"
+      },
+      {
+        "step": 4,
+        "model": "swinv2_small",
+        "xai": "swin_attention",
+        "sample_id": "real_001",
+        "predicted_class": "fake",
+        "inference_latency_ms": 55.751,
+        "xai_latency_ms": 106.052,
+        "http_roundtrip_ms": 236.447,
+        "peak_ram_mb": 554.12,
+        "post_health_ram_mb": 554.12,
+        "cached_model": "swinv2_small"
+      },
+      {
+        "step": 5,
+        "model": "efficientnetv2_m",
+        "xai": "gradcam",
+        "sample_id": "real_001",
+        "predicted_class": "real",
+        "inference_latency_ms": 166.77,
+        "xai_latency_ms": 647.338,
+        "http_roundtrip_ms": 2123.466,
+        "peak_ram_mb": 535.88,
+        "post_health_ram_mb": 391.91,
+        "cached_model": "efficientnetv2_m"
+      },
+      {
+        "step": 6,
+        "model": "convnext_small",
+        "xai": "gradcam",
+        "sample_id": "fake_001",
+        "predicted_class": "fake",
+        "inference_latency_ms": 54.315,
+        "xai_latency_ms": 288.25,
+        "http_roundtrip_ms": 1263.714,
+        "peak_ram_mb": 579.81,
+        "post_health_ram_mb": 579.69,
+        "cached_model": "convnext_small"
+      },
+      {
+        "step": 7,
+        "model": "swinv2_small",
+        "xai": "swin_attention",
+        "sample_id": "fake_001",
+        "predicted_class": "fake",
+        "inference_latency_ms": 62.524,
+        "xai_latency_ms": 105.555,
+        "http_roundtrip_ms": 1112.15,
+        "peak_ram_mb": 585.92,
+        "post_health_ram_mb": 585.92,
+        "cached_model": "swinv2_small"
+      },
+      {
+        "step": 8,
+        "model": "swinv2_small",
+        "xai": "gradcam",
+        "sample_id": "real_001",
+        "predicted_class": "fake",
+        "inference_latency_ms": 58.629,
+        "xai_latency_ms": 321.733,
+        "http_roundtrip_ms": 453.27,
+        "peak_ram_mb": 585.94,
+        "post_health_ram_mb": 565.97,
+        "cached_model": "swinv2_small"
+      },
+      {
+        "step": 9,
+        "model": "convnext_small",
+        "xai": "gradcam",
+        "sample_id": "fake_001",
+        "predicted_class": "fake",
+        "inference_latency_ms": 58.273,
+        "xai_latency_ms": 263.249,
+        "http_roundtrip_ms": 1179.667,
+        "peak_ram_mb": 604.52,
+        "post_health_ram_mb": 604.52,
+        "cached_model": "convnext_small"
+      },
+      {
+        "step": 10,
+        "model": "efficientnetv2_m",
+        "xai": "gradcam",
+        "sample_id": "real_001",
+        "predicted_class": "real",
+        "inference_latency_ms": 160.788,
+        "xai_latency_ms": 627.126,
+        "http_roundtrip_ms": 2067.735,
+        "peak_ram_mb": 635.7,
+        "post_health_ram_mb": 393.08,
+        "cached_model": "efficientnetv2_m"
+      }
+    ]
+  }
+}
