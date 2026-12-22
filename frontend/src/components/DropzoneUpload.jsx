@@ -42,7 +42,7 @@ export default function DropzoneUpload({
   return (
     <div className="input-block">
       <div className="section-heading">
-        <h2>1. Upload or Pick Test Image</h2>
+        <h2 className="control-step-heading">01 · Upload or Pick Test Image</h2>
         {selectedFile && (
           <button type="button" className="link-button" onClick={onClearFile}>
             Clear Upload

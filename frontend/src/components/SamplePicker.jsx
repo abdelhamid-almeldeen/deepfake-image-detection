@@ -9,7 +9,7 @@ export default function SamplePicker({
   return (
     <div className="sample-picker">
       <div className="section-heading">
-        <h3>Curated Held-Out Test Samples</h3>
+        <h3 className="control-step-heading">Curated Held-Out Samples</h3>
         {selectedSampleId ? (
           <button type="button" className="link-button" onClick={onClearSample}>
             Clear Sample

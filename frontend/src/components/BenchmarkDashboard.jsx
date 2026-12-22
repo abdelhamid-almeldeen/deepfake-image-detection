@@ -184,7 +184,7 @@ export default function BenchmarkDashboard({ reports, loading, error, onRefresh 
       <section className="panel dashboard-header-panel">
         <div className="section-heading dashboard-top-row">
           <div>
-            <h2>Held-Out Test Benchmark &amp; Dataset Integrity</h2>
+            <h2>Benchmark Dashboard · Held-Out Test Results</h2>
             <p className="viewer-subtitle">
               Phase 3 offline test evaluation results alongside Phase 1 deduplication &amp; leakage audit
             </p>
