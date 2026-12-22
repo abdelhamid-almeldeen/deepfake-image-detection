@@ -1,4 +1,5 @@
 import ActiveSampleStrip from "./ActiveSampleStrip.jsx";
+import FaceCropBadge from "./FaceCropBadge.jsx";
 import ProbabilityBars from "./ProbabilityBars.jsx";
 import { XAI_LABEL_MAP, formatMb, formatMs, formatPct } from "../utils/format.js";
 
@@ -15,6 +16,7 @@ export default function TelemetryPanel({ result, activeSample }) {
       </div>
 
       <ActiveSampleStrip activeSample={activeSample} prefix="Active Curated Sample" />
+      <FaceCropBadge result={result} />
 
       {result ? (
         <div className="telemetry-content">

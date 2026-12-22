@@ -56,6 +56,7 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState("convnext_small");
   const [xaiMode, setXaiMode] = useState("gradcam");
   const [opacity, setOpacity] = useState(0.5);
+  const [autoFaceCrop, setAutoFaceCrop] = useState(true);
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploadPreviewUrl, setUploadPreviewUrl] = useState(null);
@@ -171,6 +172,7 @@ export default function App() {
           model: modelParam,
           xai: xaiParam,
           alpha: opacity,
+          autoFaceCrop: sample ? false : autoFaceCrop,
         });
         if (payload?.model === "all") {
           setSingleResult(null);
@@ -190,7 +192,7 @@ export default function App() {
         refreshHealth();
       }
     },
-    [compareAll, opacity, refreshHealth, selectedModel, xaiMode]
+    [autoFaceCrop, compareAll, opacity, refreshHealth, selectedModel, xaiMode]
   );
 
   const handleToggleCompareMode = (enableAll) => {
@@ -480,6 +482,35 @@ export default function App() {
                   onSelectSample={handleSelectSample}
                   onClearSample={handleClearSample}
                 />
+
+                <div className={`face-crop-control ${selectedSample ? "is-bypassed" : ""}`}>
+                  <div className="face-crop-copy">
+                    <span className="face-crop-title">Auto Face Crop</span>
+                    <span className="face-crop-note">
+                      {selectedSample
+                        ? "Bypassed for curated test samples to keep benchmark parity."
+                        : autoFaceCrop
+                        ? "EXIF orientation + offline YuNet square crop before 256×256 scaling."
+                        : "Off — feeds the full oriented image directly to 256×256."}
+                    </span>
+                  </div>
+                  {selectedSample ? (
+                    <span className="badge badge-muted">Bypassed for curated test samples</span>
+                  ) : (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoFaceCrop}
+                      aria-label="Auto Face Crop"
+                      className={`editorial-switch ${autoFaceCrop ? "is-on" : ""}`}
+                      onClick={() => setAutoFaceCrop((prev) => !prev)}
+                      disabled={predicting}
+                    >
+                      <span className="editorial-switch-thumb" aria-hidden="true" />
+                      <span className="editorial-switch-text">{autoFaceCrop ? "ON" : "OFF"}</span>
+                    </button>
+                  )}
+                </div>
 
                 <hr className="controls-divider" />
 

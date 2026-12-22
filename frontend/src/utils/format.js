@@ -98,3 +98,25 @@ export function toPngDataUrl(b64) {
 export function modelDisplayName(shortName) {
   return MODEL_DISPLAY_MAP[shortName] || shortName;
 }
+
+export function faceCropSummary(result) {
+  if (!result || !result.face_crop_status) return null;
+  const box =
+    Array.isArray(result.face_crop_box) && result.face_crop_box.length === 4
+      ? `[${result.face_crop_box[0]}, ${result.face_crop_box[1]}] → [${result.face_crop_box[2]}, ${result.face_crop_box[3]}]`
+      : null;
+
+  switch (result.face_crop_status) {
+    case "cropped":
+      return { label: "Face Auto-Cropped", tone: "badge-ok", detail: box };
+    case "skipped_already_cropped":
+      return { label: "Tight Face · Full Frame", tone: "badge-cache", detail: null };
+    case "no_face_detected":
+      return { label: "Full Frame · No Face Detected", tone: "badge-missing", detail: null };
+    case "sample_bypassed":
+      return { label: "Curated Sample · Uncropped", tone: "badge-muted", detail: null };
+    case "disabled":
+    default:
+      return { label: "Full Frame · Crop Off", tone: "badge-muted", detail: null };
+  }
+}

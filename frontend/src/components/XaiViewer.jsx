@@ -1,12 +1,22 @@
+import FaceCropBadge from "./FaceCropBadge.jsx";
 import { XAI_LABEL_MAP, modelDisplayName, toPngDataUrl } from "../utils/format.js";
 
-function OriginalStageFigure({ originalUrl }) {
+function OriginalStageFigure({ originalUrl, faceCropped = false }) {
   return (
     <figure className="image-frame">
       <div className="square-stage">
-        <img src={originalUrl} alt="Standardized 256x256 original input" />
+        <img
+          src={originalUrl}
+          alt={
+            faceCropped
+              ? "Auto-cropped 256x256 face input"
+              : "Standardized 256x256 original input"
+          }
+        />
       </div>
-      <figcaption>Standardized Original (256×256 RGB)</figcaption>
+      <figcaption>
+        {faceCropped ? "Auto-Cropped Face (256×256 RGB)" : "Standardized Original (256×256 RGB)"}
+      </figcaption>
     </figure>
   );
 }
@@ -43,6 +53,8 @@ export default function XaiViewer({
   const hasSingleXai = Boolean(singleOriginalUrl && singleHeatmapUrl);
   const hasAnyXai = isCompareMode ? compareItemsWithMaps.length > 0 : hasSingleXai;
   const hasAnyResult = Boolean(result || compareResult);
+  const activeCropResult = isCompareMode ? compareResult : result;
+  const isFaceCropped = Boolean(activeCropResult?.face_crop_applied);
 
   return (
     <div className="panel viewer-panel">
@@ -54,9 +66,10 @@ export default function XaiViewer({
               : "Side-by-Side Original & XAI Heatmap"}
           </h2>
           <p className="viewer-subtitle">
-            256×256 standardized input alongside interactive{" "}
-            {isCompareMode ? "synchronized Grad-CAM" : "heatmap"} overlay blending
+            256×256 {isFaceCropped ? "auto-cropped face" : "standardized input"} alongside
+            interactive {isCompareMode ? "synchronized Grad-CAM" : "heatmap"} overlay blending
           </p>
+          <FaceCropBadge result={activeCropResult} compact />
         </div>
 
         <div className="slider-control">
@@ -78,7 +91,10 @@ export default function XaiViewer({
 
       {isCompareMode && hasAnyXai ? (
         <div className="compare-xai-grid">
-          <OriginalStageFigure originalUrl={sharedCompareOriginalUrl} />
+          <OriginalStageFigure
+            originalUrl={sharedCompareOriginalUrl}
+            faceCropped={isFaceCropped}
+          />
 
           {compareItemsWithMaps.map((item) => (
             <figure key={item.model} className="image-frame">
@@ -98,7 +114,7 @@ export default function XaiViewer({
         </div>
       ) : !isCompareMode && hasSingleXai ? (
         <div className="side-by-side-grid">
-          <OriginalStageFigure originalUrl={singleOriginalUrl} />
+          <OriginalStageFigure originalUrl={singleOriginalUrl} faceCropped={isFaceCropped} />
 
           <figure className="image-frame">
             <BlendedSquareStage

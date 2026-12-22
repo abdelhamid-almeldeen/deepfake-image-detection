@@ -1181,6 +1181,83 @@ code {
   text-transform: capitalize;
 }
 
+.face-crop-control {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.face-crop-control.is-bypassed {
+  background: var(--bg-subtle);
+  border-style: dashed;
+}
+
+.face-crop-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.face-crop-title {
+  font-size: 0.82rem;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.face-crop-note {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.editorial-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 4px 9px 4px 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.editorial-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.editorial-switch-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+
+.editorial-switch.is-on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}
+
+.editorial-switch.is-on .editorial-switch-thumb {
+  background: var(--bg);
+}
+
 /* Mode Toggle & Backbone / XAI Selectors */
 .mode-toggle {
   display: grid;
@@ -1346,6 +1423,25 @@ code {
   color: var(--ink);
   font-family: var(--font-mono);
   font-weight: 500;
+}
+
+.crop-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.crop-status-row.is-compact {
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
+.crop-box-coords {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--muted);
 }
 
 .verdict-row {
