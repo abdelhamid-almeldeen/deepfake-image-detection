@@ -35,6 +35,7 @@ htmlcov/
 *.ckpt
 *.safetensors
 *.onnx
+!src/app/assets/*.onnx
 *.bin
 
 # Dataset & Cache (root-anchored so src/data/ is tracked)

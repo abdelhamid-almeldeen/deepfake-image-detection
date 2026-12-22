@@ -10,10 +10,11 @@ import time
 from typing import Any, Literal
 import warnings
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 import torch
 import torch.nn as nn
 
+from src.app.face_crop import FaceCropResult, FaceCropper
 from src.app.schemas import (
     ComparePredictResponse,
     HealthResponse,
@@ -82,6 +83,29 @@ def resolve_runtime_device(device: str | torch.device | None = None) -> torch.de
     return torch.device("cpu")
 
 
+def _validate_image_dimensions(
+    width: int,
+    height: int,
+    *,
+    max_image_pixels: int,
+) -> None:
+    if width <= 0 or height <= 0:
+        raise ServiceError(
+            status_code=400,
+            error="invalid_image",
+            message="Uploaded image has non-positive dimensions.",
+        )
+    if width * height > int(max_image_pixels):
+        raise ServiceError(
+            status_code=400,
+            error="image_too_large",
+            message=(
+                f"Image dimensions ({width}x{height} = {width * height} px) "
+                f"exceed the safety limit of {max_image_pixels} pixels."
+            ),
+        )
+
+
 def decode_uploaded_image(
     raw_bytes: bytes,
     *,
@@ -100,24 +124,21 @@ def decode_uploaded_image(
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw_bytes)) as opened:
-                width, height = opened.size
-                if width <= 0 or height <= 0:
-                    raise ServiceError(
-                        status_code=400,
-                        error="invalid_image",
-                        message="Uploaded image has non-positive dimensions.",
-                    )
-                if width * height > int(max_image_pixels):
-                    raise ServiceError(
-                        status_code=400,
-                        error="image_too_large",
-                        message=(
-                            f"Image dimensions ({width}x{height} = {width * height} px) "
-                            f"exceed the safety limit of {max_image_pixels} pixels."
-                        ),
-                    )
+                _validate_image_dimensions(
+                    *opened.size,
+                    max_image_pixels=max_image_pixels,
+                )
                 opened.load()
-                return opened.convert("RGB")
+                oriented = ImageOps.exif_transpose(opened)
+                try:
+                    _validate_image_dimensions(
+                        *oriented.size,
+                        max_image_pixels=max_image_pixels,
+                    )
+                    return oriented.convert("RGB")
+                finally:
+                    if oriented is not None and oriented is not opened:
+                        oriented.close()
     except ServiceError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
@@ -142,9 +163,11 @@ class InferenceService:
         *,
         checkpoints_dir: str | Path,
         device: str | torch.device | None = None,
+        face_detector_model_path: str | Path | None = None,
     ) -> None:
         self.checkpoints_dir = Path(checkpoints_dir)
         self.device = resolve_runtime_device(device)
+        self.face_cropper = FaceCropper(model_path=face_detector_model_path)
         self._lock = threading.RLock()
         self._cached_short_name: str | None = None
         self._cached_model: nn.Module | None = None
@@ -328,6 +351,22 @@ class InferenceService:
             message=f"Unsupported XAI method {xai_method!r}; expected one of {VALID_XAI_METHODS}.",
         )
 
+    def _prepare_evaluation_image(
+        self,
+        image: Image.Image,
+        *,
+        source: Literal["upload", "sample"],
+        auto_face_crop: bool,
+    ) -> FaceCropResult:
+        if source == "sample":
+            return FaceCropResult(
+                image=image,
+                applied=False,
+                status="sample_bypassed",
+                box=None,
+            )
+        return self.face_cropper.crop(image, enabled=bool(auto_face_crop))
+
     def _predict_locked(
         self,
         *,
@@ -335,6 +374,7 @@ class InferenceService:
         image: Image.Image,
         normalized_xai: str,
         alpha_val: float,
+        crop_result: FaceCropResult,
     ) -> PredictResponse:
         model = self._get_or_load_model_locked(spec)
         prepared: torch.Tensor | None = None
@@ -407,6 +447,9 @@ class InferenceService:
             original_base64=original_b64,
             heatmap_base64=heatmap_b64,
             overlay_base64=overlay_b64,
+            face_crop_applied=crop_result.applied,
+            face_crop_status=crop_result.status,
+            face_crop_box=crop_result.box,
         )
 
     def predict(
@@ -416,17 +459,29 @@ class InferenceService:
         model_id: str,
         xai: str = "none",
         alpha: float = 0.45,
+        source: Literal["upload", "sample"] = "upload",
+        auto_face_crop: bool = True,
     ) -> PredictResponse:
         """Run thread-safe single-model inference and optional on-demand XAI."""
 
         spec, normalized_xai, alpha_val = self._validate_request(model_id, xai, alpha)
         with self._lock:
-            return self._predict_locked(
-                spec=spec,
-                image=image,
-                normalized_xai=normalized_xai,
-                alpha_val=alpha_val,
+            crop_result = self._prepare_evaluation_image(
+                image,
+                source=source,
+                auto_face_crop=auto_face_crop,
             )
+            try:
+                return self._predict_locked(
+                    spec=spec,
+                    image=crop_result.image,
+                    normalized_xai=normalized_xai,
+                    alpha_val=alpha_val,
+                    crop_result=crop_result,
+                )
+            finally:
+                if crop_result.image is not image:
+                    crop_result.image.close()
 
     def predict_all(
         self,
@@ -436,6 +491,7 @@ class InferenceService:
         alpha: float = 0.45,
         source: Literal["upload", "sample"] = "upload",
         sample_id: str | None = None,
+        auto_face_crop: bool = True,
     ) -> ComparePredictResponse:
         """Run sequential 3-model inference + optional Grad-CAM under strict Single-Model Cache."""
 
@@ -463,72 +519,85 @@ class InferenceService:
 
             results: list[PredictResponse] = []
             unavailable: list[UnavailableModelSchema] = []
+            crop_result = self._prepare_evaluation_image(
+                image,
+                source=source,
+                auto_face_crop=auto_face_crop,
+            )
 
-            with track_peak_ram() as overall_mem:
-                for short_name, spec in factory.MODEL_SPECS.items():
-                    self._evict_locked()
-                    ckpt_path = self.checkpoint_path(short_name)
-                    if not ckpt_path.is_file():
-                        unavailable.append(
-                            UnavailableModelSchema(
-                                model=short_name,  # type: ignore[arg-type]
-                                display_name=MODEL_DISPLAY_NAMES[short_name],
-                                model_name=spec.model_name,
-                                reason=(
-                                    f"Inference checkpoint {ckpt_path.name} not found in "
-                                    f"{self.checkpoints_dir}."
-                                ),
-                            )
-                        )
-                        continue
-
-                    try:
-                        item = self._predict_locked(
-                            spec=spec,
-                            image=image,
-                            normalized_xai=normalized_xai,
-                            alpha_val=alpha_val,
-                        )
-                        results.append(item)
-                    except ServiceError as exc:
-                        if exc.error in ("checkpoint_unavailable", "checkpoint_load_failed"):
+            try:
+                with track_peak_ram() as overall_mem:
+                    for short_name, spec in factory.MODEL_SPECS.items():
+                        self._evict_locked()
+                        ckpt_path = self.checkpoint_path(short_name)
+                        if not ckpt_path.is_file():
                             unavailable.append(
                                 UnavailableModelSchema(
                                     model=short_name,  # type: ignore[arg-type]
                                     display_name=MODEL_DISPLAY_NAMES[short_name],
                                     model_name=spec.model_name,
-                                    reason=exc.message,
+                                    reason=(
+                                        f"Inference checkpoint {ckpt_path.name} not found in "
+                                        f"{self.checkpoints_dir}."
+                                    ),
                                 )
                             )
-                        else:
-                            raise
-                    finally:
-                        self._evict_locked()
-                        overall_mem.sample()
+                            continue
 
-            if not results:
-                raise ServiceError(
-                    status_code=503,
-                    error="checkpoint_unavailable",
-                    message="All candidate inference checkpoints failed to load.",
-                    detail=[entry.model_dump() for entry in unavailable],
+                        try:
+                            item = self._predict_locked(
+                                spec=spec,
+                                image=crop_result.image,
+                                normalized_xai=normalized_xai,
+                                alpha_val=alpha_val,
+                                crop_result=crop_result,
+                            )
+                            results.append(item)
+                        except ServiceError as exc:
+                            if exc.error in ("checkpoint_unavailable", "checkpoint_load_failed"):
+                                unavailable.append(
+                                    UnavailableModelSchema(
+                                        model=short_name,  # type: ignore[arg-type]
+                                        display_name=MODEL_DISPLAY_NAMES[short_name],
+                                        model_name=spec.model_name,
+                                        reason=exc.message,
+                                    )
+                                )
+                            else:
+                                raise
+                        finally:
+                            self._evict_locked()
+                            overall_mem.sample()
+
+                if not results:
+                    raise ServiceError(
+                        status_code=503,
+                        error="checkpoint_unavailable",
+                        message="All candidate inference checkpoints failed to load.",
+                        detail=[entry.model_dump() for entry in unavailable],
+                    )
+
+                total_inf = round(sum(item.inference_latency_ms for item in results), 3)
+                total_xai = round(sum(item.xai_latency_ms for item in results), 3)
+                peak_ram = round(
+                    max([item.peak_ram_mb for item in results] + [overall_mem.peak_rss_mb]),
+                    2,
                 )
-
-            total_inf = round(sum(item.inference_latency_ms for item in results), 3)
-            total_xai = round(sum(item.xai_latency_ms for item in results), 3)
-            peak_ram = round(
-                max([item.peak_ram_mb for item in results] + [overall_mem.peak_rss_mb]),
-                2,
-            )
-            return ComparePredictResponse(
-                model="all",
-                source=source,
-                sample_id=sample_id,
-                xai_method=normalized_xai,  # type: ignore[arg-type]
-                device=str(self.device),
-                results=results,
-                unavailable_models=unavailable,
-                total_inference_latency_ms=total_inf,
-                total_xai_latency_ms=total_xai,
-                overall_peak_ram_mb=peak_ram,
-            )
+                return ComparePredictResponse(
+                    model="all",
+                    source=source,
+                    sample_id=sample_id,
+                    xai_method=normalized_xai,  # type: ignore[arg-type]
+                    device=str(self.device),
+                    results=results,
+                    unavailable_models=unavailable,
+                    total_inference_latency_ms=total_inf,
+                    total_xai_latency_ms=total_xai,
+                    overall_peak_ram_mb=peak_ram,
+                    face_crop_applied=crop_result.applied,
+                    face_crop_status=crop_result.status,
+                    face_crop_box=crop_result.box,
+                )
+            finally:
+                if crop_result.image is not image:
+                    crop_result.image.close()

@@ -68,6 +68,7 @@ def create_app(
     reports_dir: str | Path | None = None,
     frontend_dist_dir: str | Path | None = None,
     device: str | torch.device | None = None,
+    face_detector_model_path: str | Path | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     max_image_pixels: int = DEFAULT_MAX_IMAGE_PIXELS,
 ) -> FastAPI:
@@ -97,6 +98,7 @@ def create_app(
     service = InferenceService(
         checkpoints_dir=resolved_checkpoints,
         device=device,
+        face_detector_model_path=face_detector_model_path,
     )
 
     @asynccontextmanager
@@ -186,6 +188,7 @@ def create_app(
         model: str = Form(...),
         xai: str = Form("none"),
         alpha: float = Form(0.45),
+        auto_face_crop: bool = Form(True),
     ) -> PredictResponse | ComparePredictResponse:
         normalized_sample_id = (
             sample_id.strip() if sample_id is not None and sample_id.strip() else None
@@ -229,6 +232,7 @@ def create_app(
                     alpha=alpha,
                     source=source_kind,
                     sample_id=normalized_sample_id,
+                    auto_face_crop=auto_face_crop,
                 )
             return await run_in_threadpool(
                 service.predict,
@@ -236,6 +240,8 @@ def create_app(
                 model_id=model,
                 xai=xai,
                 alpha=alpha,
+                source=source_kind,
+                auto_face_crop=auto_face_crop,
             )
         finally:
             image.close()

@@ -58,7 +58,14 @@ export async function fetchReports() {
   );
 }
 
-export async function runPrediction({ file = null, sampleId = null, model, xai, alpha = 0.45 }) {
+export async function runPrediction({
+  file = null,
+  sampleId = null,
+  model,
+  xai,
+  alpha = 0.45,
+  autoFaceCrop = true,
+}) {
   const formData = new FormData();
   if (file) {
     formData.append("file", file);
@@ -68,6 +75,7 @@ export async function runPrediction({ file = null, sampleId = null, model, xai, 
   formData.append("model", model);
   formData.append("xai", xai);
   formData.append("alpha", String(alpha));
+  formData.append("auto_face_crop", autoFaceCrop ? "true" : "false");
 
   return requestJson(
     "/api/predict",

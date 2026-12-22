@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.app.face_crop import FaceCropStatus
+
 ModelShortName = Literal["efficientnetv2_m", "convnext_small", "swinv2_small"]
 XAIMethod = Literal["none", "gradcam", "swin_attention"]
 PredictedClass = Literal["real", "fake"]
@@ -56,6 +58,9 @@ class PredictResponse(BaseModel):
     original_base64: str | None = None
     heatmap_base64: str | None = None
     overlay_base64: str | None = None
+    face_crop_applied: bool = False
+    face_crop_status: FaceCropStatus = "disabled"
+    face_crop_box: list[int] | None = None
 
 
 class UnavailableModelSchema(BaseModel):
@@ -84,6 +89,9 @@ class ComparePredictResponse(BaseModel):
     total_inference_latency_ms: float = Field(ge=0.0)
     total_xai_latency_ms: float = Field(ge=0.0)
     overall_peak_ram_mb: float = Field(ge=0.0)
+    face_crop_applied: bool = False
+    face_crop_status: FaceCropStatus = "disabled"
+    face_crop_box: list[int] | None = None
 
 
 class SampleItemSchema(BaseModel):
