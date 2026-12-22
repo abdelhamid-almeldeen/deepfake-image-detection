@@ -83,6 +83,29 @@ def resolve_runtime_device(device: str | torch.device | None = None) -> torch.de
     return torch.device("cpu")
 
 
+def _validate_image_dimensions(
+    width: int,
+    height: int,
+    *,
+    max_image_pixels: int,
+) -> None:
+    if width <= 0 or height <= 0:
+        raise ServiceError(
+            status_code=400,
+            error="invalid_image",
+            message="Uploaded image has non-positive dimensions.",
+        )
+    if width * height > int(max_image_pixels):
+        raise ServiceError(
+            status_code=400,
+            error="image_too_large",
+            message=(
+                f"Image dimensions ({width}x{height} = {width * height} px) "
+                f"exceed the safety limit of {max_image_pixels} pixels."
+            ),
+        )
+
+
 def decode_uploaded_image(
     raw_bytes: bytes,
     *,
@@ -101,41 +124,17 @@ def decode_uploaded_image(
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw_bytes)) as opened:
-                width, height = opened.size
-                if width <= 0 or height <= 0:
-                    raise ServiceError(
-                        status_code=400,
-                        error="invalid_image",
-                        message="Uploaded image has non-positive dimensions.",
-                    )
-                if width * height > int(max_image_pixels):
-                    raise ServiceError(
-                        status_code=400,
-                        error="image_too_large",
-                        message=(
-                            f"Image dimensions ({width}x{height} = {width * height} px) "
-                            f"exceed the safety limit of {max_image_pixels} pixels."
-                        ),
-                    )
+                _validate_image_dimensions(
+                    *opened.size,
+                    max_image_pixels=max_image_pixels,
+                )
                 opened.load()
                 oriented = ImageOps.exif_transpose(opened)
                 try:
-                    t_width, t_height = oriented.size
-                    if t_width <= 0 or t_height <= 0:
-                        raise ServiceError(
-                            status_code=400,
-                            error="invalid_image",
-                            message="Uploaded image has non-positive dimensions.",
-                        )
-                    if t_width * t_height > int(max_image_pixels):
-                        raise ServiceError(
-                            status_code=400,
-                            error="image_too_large",
-                            message=(
-                                f"Image dimensions ({t_width}x{t_height} = {t_width * t_height} px) "
-                                f"exceed the safety limit of {max_image_pixels} pixels."
-                            ),
-                        )
+                    _validate_image_dimensions(
+                        *oriented.size,
+                        max_image_pixels=max_image_pixels,
+                    )
                     return oriented.convert("RGB")
                 finally:
                     if oriented is not None and oriented is not opened:
@@ -375,7 +374,7 @@ class InferenceService:
         image: Image.Image,
         normalized_xai: str,
         alpha_val: float,
-        crop_result: FaceCropResult | None = None,
+        crop_result: FaceCropResult,
     ) -> PredictResponse:
         model = self._get_or_load_model_locked(spec)
         prepared: torch.Tensor | None = None
@@ -434,11 +433,6 @@ class InferenceService:
         peak_ram_mb = max(mem.peak_rss_mb, xai_peak_ram_mb)
         predicted_label = factory.CLASS_NAMES[predicted_class]
         confidence = max(probabilities["real"], probabilities["fake"])
-        crop_meta = (
-            crop_result
-            if crop_result is not None
-            else FaceCropResult(image=image, applied=False, status="disabled", box=None)
-        )
         return PredictResponse(
             model=spec.short_name,  # type: ignore[arg-type]
             model_name=spec.model_name,
@@ -453,9 +447,9 @@ class InferenceService:
             original_base64=original_b64,
             heatmap_base64=heatmap_b64,
             overlay_base64=overlay_b64,
-            face_crop_applied=crop_meta.applied,
-            face_crop_status=crop_meta.status,
-            face_crop_box=crop_meta.box,
+            face_crop_applied=crop_result.applied,
+            face_crop_status=crop_result.status,
+            face_crop_box=crop_result.box,
         )
 
     def predict(

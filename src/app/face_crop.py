@@ -51,11 +51,11 @@ class FaceCropper:
         max_square_aspect_ratio: float = 1.20,
         max_detect_dim: int = 960,
     ) -> None:
-        resolved = (
-            Path(model_path)
-            if model_path is not None
-            else Path(os.environ.get(ENV_YUNET_MODEL_PATH, DEFAULT_YUNET_MODEL_PATH))
-        )
+        if model_path is not None:
+            resolved = Path(model_path)
+        else:
+            env_path = os.environ.get(ENV_YUNET_MODEL_PATH, "").strip()
+            resolved = Path(env_path) if env_path else DEFAULT_YUNET_MODEL_PATH
         self.model_path = resolved
         self.score_threshold = float(score_threshold)
         self.nms_threshold = float(nms_threshold)

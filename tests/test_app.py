@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from typing import Any
 import weakref
 
@@ -16,7 +18,6 @@ from PIL import Image, ImageChops
 from src.app import inference_service as inference_service_module
 from src.app.main import create_app
 from src.data.transforms import EnsureRGBSize
-from src.models import factory
 from src.xai.memory_utils import count_registered_hooks
 from tests._api_test_helpers import (
     LOCKED_MODELS,
@@ -181,7 +182,14 @@ def test_predict_exif_rotated_tight_and_no_face_uploads(
     body_exif = resp_exif.json()
     assert body_exif["face_crop_applied"] is True
     assert body_exif["face_crop_status"] == "cropped"
-    assert body_exif["face_crop_box"] is not None
+    exif_box = body_exif["face_crop_box"]
+    assert isinstance(exif_box, list) and len(exif_box) == 4
+    ex1, ey1, ex2, ey2 = exif_box
+    # Upright portrait is (640, 820) with face centered at (320, 240).
+    assert 0 <= ex1 < ex2 <= 640
+    assert 0 <= ey1 < ey2 <= 820
+    assert (ex2 - ex1) == (ey2 - ey1)
+    assert ex1 < 320 < ex2 and ey1 < 240 < ey2
 
     # Tight already-cropped square face returns skipped_already_cropped.
     tight = Image.new("RGB", (256, 256), (225, 222, 215))
@@ -283,8 +291,11 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
 
     live_refs: list[weakref.ReferenceType[Any]] = []
     max_simultaneous_live = 0
-    hook_counts_after_load: list[int] = []
+    hook_counts_after_xai: list[int] = []
+    crop_calls = 0
     real_loader = inference_service_module.factory.load_inference_checkpoint
+    real_crop = app.state.inference_service.face_cropper.crop
+    real_gradcam = inference_service_module.generate_gradcam
 
     def tracked_loader(checkpoint_path: Path, *, map_location: str | torch.device | None = None):
         nonlocal max_simultaneous_live
@@ -294,13 +305,33 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
         live_refs.append(weakref.ref(model))
         alive_after = [ref for ref in live_refs if ref() is not None]
         max_simultaneous_live = max(max_simultaneous_live, len(alive_after))
-        hook_counts_after_load.append(count_registered_hooks(model))
         return model, meta
+
+    def tracked_crop(image: Image.Image, *, enabled: bool = True):
+        nonlocal crop_calls
+        crop_calls += 1
+        return real_crop(image, enabled=enabled)
+
+    def tracked_gradcam(model: torch.nn.Module, *args: Any, **kwargs: Any):
+        try:
+            return real_gradcam(model, *args, **kwargs)
+        finally:
+            hook_counts_after_xai.append(count_registered_hooks(model))
 
     monkeypatch.setattr(
         inference_service_module.factory,
         "load_inference_checkpoint",
         tracked_loader,
+    )
+    monkeypatch.setattr(
+        app.state.inference_service.face_cropper,
+        "crop",
+        tracked_crop,
+    )
+    monkeypatch.setattr(
+        inference_service_module,
+        "generate_gradcam",
+        tracked_gradcam,
     )
 
     resp = _request(
@@ -328,8 +359,10 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
         _decode_base64_png(item["heatmap_base64"])
         _decode_base64_png(item["overlay_base64"])
 
+    assert crop_calls == 1
     assert max_simultaneous_live <= 1
-    assert all(count == 0 for count in hook_counts_after_load)
+    assert len(hook_counts_after_xai) == 3
+    assert all(count == 0 for count in hook_counts_after_xai)
     assert all(ref() is None for ref in live_refs)
     assert app.state.inference_service.cached_model_name is None
 
@@ -338,11 +371,18 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
 
 
 def test_rebuilt_frontend_dist_serves_auto_face_crop_controls(
-    tmp_path: Path,
     app_checkpoints: Path,
 ) -> None:
-    dist_dir = Path("frontend/dist")
-    assert (dist_dir / "index.html").is_file()
+    repo_root = Path(__file__).resolve().parents[1]
+    frontend_dir = repo_root / "frontend"
+    dist_dir = frontend_dir / "dist"
+    if not (dist_dir / "index.html").is_file() and shutil.which("npm") is not None:
+        if not (frontend_dir / "node_modules").is_dir():
+            subprocess.run(["npm", "ci"], cwd=frontend_dir, check=True)
+        subprocess.run(["npm", "run", "build"], cwd=frontend_dir, check=True)
+    if not (dist_dir / "index.html").is_file():
+        raise AssertionError(f"Expected built frontend bundle at {dist_dir / 'index.html'}.")
+
     app = create_app(
         checkpoints_dir=app_checkpoints,
         frontend_dist_dir=dist_dir,

@@ -194,3 +194,21 @@ def test_face_cropper_high_res_downscale_and_edge_clamping() -> None:
     assert x1 < 1120 < x2 and y1 < 140 < y2
     result.image.close()
     large.close()
+
+
+@pytest.mark.parametrize("blank_value", ["", "   "])
+def test_face_cropper_treats_blank_env_override_as_unset(
+    monkeypatch: pytest.MonkeyPatch,
+    blank_value: str,
+) -> None:
+    monkeypatch.setenv("DEEPFAKE_YUNET_MODEL_PATH", blank_value)
+    cropper = FaceCropper()
+    assert cropper.model_path == DEFAULT_YUNET_MODEL_PATH
+
+    portrait = Image.new("RGB", (800, 960), (225, 222, 215))
+    _draw_synthetic_face(portrait, cx=400, cy=280, size=200)
+    result = cropper.crop(portrait)
+    assert result.applied is True
+    assert result.status == "cropped"
+    result.image.close()
+    portrait.close()

@@ -12,6 +12,9 @@ requires-python = ">=3.10"
 [tool.setuptools.packages.find]
 include = ["src*"]
 
+[tool.setuptools.package-data]
+"src.app" = ["assets/*.onnx"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
