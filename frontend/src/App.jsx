@@ -4,15 +4,45 @@ import BenchmarkDashboard from "./components/BenchmarkDashboard.jsx";
 import CompareResultsGrid from "./components/CompareResultsGrid.jsx";
 import DropzoneUpload from "./components/DropzoneUpload.jsx";
 import ErrorBanner from "./components/ErrorBanner.jsx";
+import OverviewPage from "./components/OverviewPage.jsx";
 import SamplePicker from "./components/SamplePicker.jsx";
 import TelemetryPanel from "./components/TelemetryPanel.jsx";
 import XaiViewer from "./components/XaiViewer.jsx";
 import { FALLBACK_MODELS, XAI_LABEL_MAP, XAI_MODES, formatMb } from "./utils/format.js";
 
+function EditorialEmblem() {
+  const petals = Array.from({ length: 12 }, (_, idx) => idx * 30);
+  return (
+    <svg
+      width="34"
+      height="34"
+      viewBox="0 0 40 40"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      {petals.map((angle) => (
+        <ellipse
+          key={angle}
+          cx="20"
+          cy="11.2"
+          rx="2.9"
+          ry="7.6"
+          stroke="currentColor"
+          strokeWidth="0.95"
+          transform={`rotate(${angle} 20 20)`}
+        />
+      ))}
+      <circle cx="20" cy="20" r="3.4" stroke="currentColor" strokeWidth="0.95" />
+    </svg>
+  );
+}
+
 export default function App() {
   const fileInputRef = useRef(null);
 
-  const [activeTab, setActiveTab] = useState("live");
+  const [activeTab, setActiveTab] = useState("overview");
+  const [statusDrawerOpen, setStatusDrawerOpen] = useState(false);
 
   const [health, setHealth] = useState(null);
   const [healthLoading, setHealthLoading] = useState(true);
@@ -23,7 +53,7 @@ export default function App() {
   const [reportsError, setReportsError] = useState(null);
 
   const [compareAll, setCompareAll] = useState(false);
-  const [selectedModel, setSelectedModel] = useState("efficientnetv2_m");
+  const [selectedModel, setSelectedModel] = useState("convnext_small");
   const [xaiMode, setXaiMode] = useState("gradcam");
   const [opacity, setOpacity] = useState(0.5);
 
@@ -50,7 +80,10 @@ export default function App() {
       const data = await fetchHealth();
       setHealth(data);
       if (autoSelectAvailable && Array.isArray(data?.models)) {
-        const firstReady = data.models.find((m) => m.checkpoint_available);
+        const preferred = data.models.find(
+          (m) => m.short_name === "convnext_small" && m.checkpoint_available
+        );
+        const firstReady = preferred || data.models.find((m) => m.checkpoint_available);
         if (firstReady) {
           setSelectedModel(firstReady.short_name);
         }
@@ -207,6 +240,23 @@ export default function App() {
     executePrediction({ sample });
   };
 
+  const handleInspectSampleFromOverview = (sample) => {
+    if (!sample) {
+      setActiveTab("detector");
+      return;
+    }
+    setActiveTab("detector");
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    setSelectedSample(sample);
+    setSingleResult(null);
+    setCompareResult(null);
+    executePrediction({ sample });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handleClearSample = () => {
     setSelectedSample(null);
     setSingleResult(null);
@@ -231,75 +281,155 @@ export default function App() {
     ? `Run ${activeModelSpec.display_name} Detection`
     : `Run Detection + ${XAI_LABEL_MAP[xaiMode] || "Grad-CAM"}`;
 
+  const statusSummaryText = healthLoading && !health
+    ? "Checking..."
+    : health
+    ? `${health.device ? health.device.toUpperCase() : "CPU"} · ${formatMb(health.ram_mb)} · ${
+        health.cached_model ? health.cached_model : "Idle"
+      }`
+    : "Offline";
+
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand-block">
-          <div className="brand-eyebrow">
-            256x256 Forensic Deepfake Analysis · Single-Model Cache
-          </div>
-          <h1>Deepfake Image Detection &amp; Explainable AI</h1>
-        </div>
-
-        <div className="health-strip" aria-label="Backend Telemetry">
-          <span className={`pill ${health?.ready ? "pill-ready" : "pill-warn"}`}>
-            {healthLoading
-              ? "Checking backend..."
-              : health?.ready
-              ? "Models Ready"
-              : "No Local Checkpoints"}
-          </span>
-          <span className="pill pill-neutral">
-            Device: <strong>{health?.device ? health.device.toUpperCase() : "—"}</strong>
-          </span>
-          <span className="pill pill-neutral">
-            Cache: <strong>{health?.cached_model || "Idle (0 loaded)"}</strong>
-          </span>
-          <span className="pill pill-neutral">
-            Process RAM: <strong>{health ? formatMb(health.ram_mb) : "—"}</strong>
-          </span>
+      <header className="editorial-topbar">
+        <nav className="topbar-nav" role="tablist" aria-label="Primary Navigation">
           <button
             type="button"
-            className="btn-secondary btn-compact"
-            onClick={() => {
-              refreshHealth();
-              refreshSamples();
-              refreshReports();
-            }}
-            disabled={healthLoading}
+            role="tab"
+            aria-selected={activeTab === "overview"}
+            className={`topbar-nav-btn ${activeTab === "overview" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("overview")}
           >
-            Refresh
+            Overview
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "detector"}
+            className={`topbar-nav-btn ${activeTab === "detector" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("detector")}
+          >
+            Detector
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "benchmark"}
+            className={`topbar-nav-btn ${activeTab === "benchmark" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("benchmark")}
+          >
+            Benchmarks
+          </button>
+        </nav>
+
+        <button
+          type="button"
+          className="topbar-emblem-btn"
+          onClick={() => setActiveTab("overview")}
+          aria-label="Return to Deep Fake Recognition Overview"
+          title="Deep Fake Recognition"
+        >
+          <EditorialEmblem />
+        </button>
+
+        <div className="topbar-right">
+          <button
+            type="button"
+            className="topbar-status-trigger"
+            aria-expanded={statusDrawerOpen}
+            aria-controls="system-telemetry-drawer"
+            onClick={() => setStatusDrawerOpen((prev) => !prev)}
+          >
+            <span
+              className={`topbar-status-dot ${health?.ready ? "" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            <span className="topbar-status-meta">{statusSummaryText}</span>
+            <span className="topbar-status-arrow" aria-hidden="true">
+              {statusDrawerOpen ? "×" : "↗"}
+            </span>
           </button>
         </div>
       </header>
 
-      <nav className="app-tabs" role="tablist" aria-label="Application Views">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "live"}
-          className={`app-tab-btn ${activeTab === "live" ? "app-tab-active" : ""}`}
-          onClick={() => setActiveTab("live")}
+      {statusDrawerOpen && (
+        <aside
+          id="system-telemetry-drawer"
+          className="telemetry-drawer"
+          aria-label="Backend Telemetry"
         >
-          Live Detection &amp; XAI
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "benchmark"}
-          className={`app-tab-btn ${activeTab === "benchmark" ? "app-tab-active" : ""}`}
-          onClick={() => setActiveTab("benchmark")}
-        >
-          Benchmark Dashboard
-        </button>
-      </nav>
-
-      {activeTab === "live" && (
-        <ErrorBanner error={errorBanner} onDismiss={() => setErrorBanner(null)} />
+          <div className="health-strip">
+            <span className={`pill ${health?.ready ? "pill-ready" : "pill-warn"}`}>
+              {healthLoading
+                ? "Checking backend..."
+                : health?.ready
+                ? "Models Ready"
+                : "No Local Checkpoints"}
+            </span>
+            <span className="pill">
+              Device: <strong>{health?.device ? health.device.toUpperCase() : "—"}</strong>
+            </span>
+            <span className="pill">
+              Cache: <strong>{health?.cached_model || "Idle (0 loaded)"}</strong>
+            </span>
+            <span className="pill">
+              Process RAM: <strong>{health ? formatMb(health.ram_mb) : "—"}</strong>
+            </span>
+          </div>
+          <div className="drawer-actions">
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              onClick={() => {
+                refreshHealth();
+                refreshSamples();
+                refreshReports();
+              }}
+              disabled={healthLoading}
+            >
+              Refresh Status
+            </button>
+          </div>
+        </aside>
       )}
 
-      {activeTab === "benchmark" ? (
+      {activeTab === "overview" ? (
+        <OverviewPage
+          samples={samples}
+          samplesLoading={samplesLoading}
+          reports={reports}
+          onOpenDetector={() => {
+            setActiveTab("detector");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          onOpenBenchmarks={() => {
+            setActiveTab("benchmark");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          onInspectSample={handleInspectSampleFromOverview}
+        />
+      ) : activeTab === "benchmark" ? (
         <main className="benchmark-main" role="tabpanel" aria-label="Benchmark Dashboard">
+          <div className="page-intro">
+            <div>
+              <span className="eyebrow">Evaluation &amp; Data Integrity</span>
+              <h1 className="page-intro-title">
+                Benchmark <em>Dashboard</em>
+              </h1>
+              <p className="page-intro-subtitle">
+                Held-out test comparison across 15,869 leakage-free images, confusion matrix
+                plates, cross-model error overlap, and the Phase 1 Dataset audit.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="editorial-cta-link"
+              onClick={() => setActiveTab("overview")}
+            >
+              Back to Overview <span aria-hidden="true">↗</span>
+            </button>
+          </div>
+
           <BenchmarkDashboard
             reports={reports}
             loading={reportsLoading}
@@ -308,174 +438,208 @@ export default function App() {
           />
         </main>
       ) : (
-        <main className="workspace-grid" role="tabpanel" aria-label="Live Detection and XAI">
-        <section className="panel controls-panel" aria-label="Analysis Configuration">
-          <form onSubmit={handleAnalyzeSubmit} className="controls-form">
-            <DropzoneUpload
-              fileInputRef={fileInputRef}
-              selectedFile={selectedFile}
-              previewUrl={uploadPreviewUrl}
-              onSelectFile={handleSelectFile}
-              onClearFile={handleClearFile}
-            />
-
-            <SamplePicker
-              samples={samples}
-              loading={samplesLoading}
-              disabled={predicting}
-              selectedSampleId={selectedSample?.id || null}
-              onSelectSample={handleSelectSample}
-              onClearSample={handleClearSample}
-            />
-
-            <div className="section-heading">
-              <h2>2. Comparison Mode &amp; Backbone</h2>
-            </div>
-
-            <div className="mode-toggle" role="tablist" aria-label="Evaluation mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!compareAll}
-                className={`mode-toggle-btn ${!compareAll ? "mode-toggle-active" : ""}`}
-                onClick={() => handleToggleCompareMode(false)}
-              >
-                Single Model
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={compareAll}
-                className={`mode-toggle-btn ${compareAll ? "mode-toggle-active" : ""}`}
-                onClick={() => handleToggleCompareMode(true)}
-              >
-                All 3 Models
-              </button>
-            </div>
-
-            {compareAll && (
-              <p className="compare-mode-note">
-                Runs <strong>EfficientNetV2-M → ConvNeXt-Small → SwinV2-Small</strong> strictly
-                sequentially, evicting each model before loading the next.
+        <main className="detector-page" role="tabpanel" aria-label="Live Detection and XAI">
+          <div className="page-intro">
+            <div>
+              <span className="eyebrow">256×256 Forensic Inspection · Single-Model Cache</span>
+              <h1 className="page-intro-title">
+                Forensic <em>Detector</em>
+              </h1>
+              <p className="page-intro-subtitle">
+                Upload an image or select a curated held-out plate to run single-model or
+                sequential three-model verification with on-demand spatial attribution.
               </p>
-            )}
-
-            <div
-              className="model-list"
-              role={compareAll ? "list" : "radiogroup"}
-              aria-label={compareAll ? "Sequential comparison queue" : "Select model"}
-            >
-              {models.map((item, idx) => {
-                const isSelected = !compareAll && item.short_name === selectedModel;
-                const isCached = health?.cached_model === item.short_name;
-                return (
-                  <button
-                    key={item.short_name}
-                    type="button"
-                    role={compareAll ? undefined : "radio"}
-                    aria-checked={compareAll ? undefined : isSelected}
-                    className={`model-card ${
-                      compareAll
-                        ? "model-card-queued"
-                        : isSelected
-                        ? "model-card-selected"
-                        : ""
-                    }`}
-                    onClick={() => handleSelectModel(item.short_name)}
-                  >
-                    <div className="model-card-top">
-                      <span className="model-title">
-                        {compareAll ? `${idx + 1}. ${item.display_name}` : item.display_name}
-                      </span>
-                      <div className="model-badges">
-                        {isCached && <span className="badge badge-cache">In Cache</span>}
-                        <span
-                          className={`badge ${
-                            item.checkpoint_available ? "badge-ok" : "badge-missing"
-                          }`}
-                        >
-                          {item.checkpoint_available ? "Checkpoint Ready" : "Missing .pt"}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="model-id">{item.model_name}</div>
-                  </button>
-                );
-              })}
             </div>
-
-            <div className="section-heading">
-              <h2>3. On-Demand XAI Mode</h2>
-            </div>
-            <div className="xai-list" role="radiogroup" aria-label="Select XAI method">
-              {XAI_MODES.map((mode) => {
-                const disabled =
-                  mode.id === "swin_attention" &&
-                  (compareAll || !activeModelSpec?.supports_swin_attention);
-                const isSelected = xaiMode === mode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    disabled={disabled}
-                    title={
-                      disabled
-                        ? compareAll
-                          ? "3-Model Comparison uses unified Grad-CAM across all backbones."
-                          : "SwinV2 Attention Map is available only when SwinV2-Small is selected."
-                        : mode.description
-                    }
-                    className={`xai-card ${isSelected ? "xai-card-selected" : ""}`}
-                    onClick={() => setXaiMode(mode.id)}
-                  >
-                    <div className="xai-title-row">
-                      <span className="xai-title">{mode.label}</span>
-                      {disabled && (
-                        <span className="badge badge-muted">
-                          {compareAll ? "Single SwinV2 Only" : "SwinV2 Only"}
-                        </span>
-                      )}
-                    </div>
-                    <span className="xai-desc">{mode.description}</span>
-                  </button>
-                );
-              })}
-            </div>
-
             <button
-              type="submit"
-              className="btn-primary btn-analyze"
-              disabled={predicting || !hasInputSource}
+              type="button"
+              className="editorial-cta-link"
+              onClick={() => setActiveTab("overview")}
             >
-              {runButtonLabel}
+              Back to Overview <span aria-hidden="true">↗</span>
             </button>
-          </form>
-        </section>
+          </div>
 
-        <section className="results-column" aria-label="Prediction Telemetry and XAI Viewer">
-          {compareResult ? (
-            <CompareResultsGrid
-              compareResult={compareResult}
-              activeSample={selectedSample}
-            />
-          ) : (
-            <TelemetryPanel
-              result={singleResult}
-              activeSample={selectedSample}
-            />
-          )}
+          <ErrorBanner error={errorBanner} onDismiss={() => setErrorBanner(null)} />
 
-          <XaiViewer
-            result={singleResult}
-            compareResult={compareResult}
-            opacity={opacity}
-            onOpacityChange={setOpacity}
-            previewUrl={activePreviewUrl}
-          />
-        </section>
-      </main>
+          <div className="workspace-grid">
+            <section className="panel controls-panel" aria-label="Analysis Configuration">
+              <form onSubmit={handleAnalyzeSubmit} className="controls-form">
+                <DropzoneUpload
+                  fileInputRef={fileInputRef}
+                  selectedFile={selectedFile}
+                  previewUrl={uploadPreviewUrl}
+                  onSelectFile={handleSelectFile}
+                  onClearFile={handleClearFile}
+                />
+
+                <SamplePicker
+                  samples={samples}
+                  loading={samplesLoading}
+                  disabled={predicting}
+                  selectedSampleId={selectedSample?.id || null}
+                  onSelectSample={handleSelectSample}
+                  onClearSample={handleClearSample}
+                />
+
+                <hr className="controls-divider" />
+
+                <div className="section-heading">
+                  <h2 className="control-step-heading">02 · Comparison Mode &amp; Backbone</h2>
+                </div>
+
+                <div className="mode-toggle" role="tablist" aria-label="Evaluation mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!compareAll}
+                    className={`mode-toggle-btn ${!compareAll ? "mode-toggle-active" : ""}`}
+                    onClick={() => handleToggleCompareMode(false)}
+                  >
+                    Single Model
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={compareAll}
+                    className={`mode-toggle-btn ${compareAll ? "mode-toggle-active" : ""}`}
+                    onClick={() => handleToggleCompareMode(true)}
+                  >
+                    All 3 Models
+                  </button>
+                </div>
+
+                {compareAll && (
+                  <p className="compare-mode-note">
+                    Runs <strong>EfficientNetV2-M → ConvNeXt-Small → SwinV2-Small</strong> strictly
+                    sequentially, evicting each model before loading the next.
+                  </p>
+                )}
+
+                <div
+                  className="model-list"
+                  role={compareAll ? "list" : "radiogroup"}
+                  aria-label={compareAll ? "Sequential comparison queue" : "Select model"}
+                >
+                  {models.map((item, idx) => {
+                    const isSelected = !compareAll && item.short_name === selectedModel;
+                    const isCached = health?.cached_model === item.short_name;
+                    return (
+                      <button
+                        key={item.short_name}
+                        type="button"
+                        role={compareAll ? undefined : "radio"}
+                        aria-checked={compareAll ? undefined : isSelected}
+                        className={`model-card ${
+                          compareAll
+                            ? "model-card-queued"
+                            : isSelected
+                            ? "model-card-selected"
+                            : ""
+                        }`}
+                        onClick={() => handleSelectModel(item.short_name)}
+                      >
+                        <div className="model-card-top">
+                          <span className="model-title">
+                            {compareAll ? `${idx + 1}. ${item.display_name}` : item.display_name}
+                          </span>
+                          <div className="model-badges">
+                            {isCached && <span className="badge badge-cache">In Cache</span>}
+                            <span
+                              className={`badge ${
+                                item.checkpoint_available ? "badge-ok" : "badge-missing"
+                              }`}
+                            >
+                              {item.checkpoint_available ? "Ready" : "Missing .pt"}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="model-id">{item.model_name}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <hr className="controls-divider" />
+
+                <div className="section-heading">
+                  <h2 className="control-step-heading">03 · On-Demand XAI Mode</h2>
+                </div>
+                <div className="xai-list" role="radiogroup" aria-label="Select XAI method">
+                  {XAI_MODES.map((mode) => {
+                    const disabled =
+                      mode.id === "swin_attention" &&
+                      (compareAll || !activeModelSpec?.supports_swin_attention);
+                    const isSelected = xaiMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        disabled={disabled}
+                        title={
+                          disabled
+                            ? compareAll
+                              ? "3-Model Comparison uses unified Grad-CAM across all backbones."
+                              : "SwinV2 Attention Map is available only when SwinV2-Small is selected."
+                            : mode.description
+                        }
+                        className={`xai-card ${isSelected ? "xai-card-selected" : ""}`}
+                        onClick={() => setXaiMode(mode.id)}
+                      >
+                        <div className="xai-title-row">
+                          <span className="xai-title">{mode.label}</span>
+                          {disabled && (
+                            <span className="badge badge-muted">
+                              {compareAll ? "Single SwinV2 Only" : "SwinV2 Only"}
+                            </span>
+                          )}
+                        </div>
+                        <span className="xai-desc">{mode.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="submit"
+                  className="btn-primary btn-analyze"
+                  disabled={predicting || !hasInputSource}
+                >
+                  {runButtonLabel}
+                </button>
+
+                <p className="scope-footnote">
+                  Scientific scope: Trained on 256×256 RGB face-crop real &amp; synthetic images (
+                  <code>Hemg/deepfake-and-real-images</code>). Runs locally on modest hardware
+                  down to 6 GB RAM / 3 GB VRAM via Single-Model Cache.
+                </p>
+              </form>
+            </section>
+
+            <section className="results-column" aria-label="Prediction Telemetry and XAI Viewer">
+              {compareResult ? (
+                <CompareResultsGrid
+                  compareResult={compareResult}
+                  activeSample={selectedSample}
+                />
+              ) : (
+                <TelemetryPanel
+                  result={singleResult}
+                  activeSample={selectedSample}
+                />
+              )}
+
+              <XaiViewer
+                result={singleResult}
+                compareResult={compareResult}
+                opacity={opacity}
+                onOpacityChange={setOpacity}
+                previewUrl={activePreviewUrl}
+              />
+            </section>
+          </div>
+        </main>
       )}
     </div>
   );

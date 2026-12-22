@@ -6,7 +6,7 @@ export default function ProbabilityBars({ probabilities }) {
       <div className="prob-item">
         <div className="prob-label-row">
           <span>Real</span>
-          <span>{formatPct(probabilities?.real)}</span>
+          <span className="prob-value">{formatPct(probabilities?.real)}</span>
         </div>
         <div className="bar-track">
           <div
@@ -18,7 +18,7 @@ export default function ProbabilityBars({ probabilities }) {
       <div className="prob-item">
         <div className="prob-label-row">
           <span>Fake</span>
-          <span>{formatPct(probabilities?.fake)}</span>
+          <span className="prob-value">{formatPct(probabilities?.fake)}</span>
         </div>
         <div className="bar-track">
           <div
