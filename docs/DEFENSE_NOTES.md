@@ -130,25 +130,65 @@ Open **`http://localhost:8000`** in Chrome/Safari.
 
 ---
 
-## 7. Examiner Q&A Cheat Sheet
+## 7. Examiner Q&A Cheat Sheet (17 Pipeline-Ordered Questions)
+
+### Stage 1 — Data Integrity & Leakage Prevention (Phase 1)
 
 1. **Why unify all three models at `256x256` RGB instead of `384x384` or `480x480`?**
    `Hemg/deepfake-and-real-images` images are natively `256x256`, and `swinv2_small_window8_256.ms_in1k` is natively pretrained at `256x256` (`window_size=8`). Upscaling `256x256` inputs to larger resolutions injects synthetic interpolation artifacts and distorts frequency/boundary cues, while keeping `256x256` preserves native signal and enables ~`50–155 ms` local M2 inference.
 
 2. **Why run both MD5 and pHash deduplication *before* splitting?**
-   Splitting before deduplication leaks identical (`17,135` MD5) or near-identical (`14,498` pHash `d <= 4`) images across train/val/test, inflating accuracy artificially. Pre-split deduplication also uncovered **`2,846` cross-class pHash conflicts** (`16.6%` redundant/conflicting images overall) and yielded verified **`0` cross-split overlaps** (`phase1_data_audit.json`).
+   Splitting before deduplication leaks identical (`17,135` MD5) or near-identical (`14,498` pHash `d <= 4`) images across train/val/test, inflating accuracy artificially. Pre-split deduplication removed `31,633` redundant/conflicting samples (`~16.6%` of the raw corpus) and yielded verified **`0` cross-split overlaps** (`phase1_data_audit.json`).
 
-3. **Why avoid strong JPEG recompression, heavy blur, or geometric warps during augmentation?**
+3. **Why did pHash deduplication uncover `2,846` cross-class conflicts, and how did you handle the resulting `42% / 58%` class imbalance?**
+   Perceptual hashing (`hash_size=8`, Hamming `d <= 4`) exposed near-identical images present in the raw corpus under opposite labels (`real` vs `fake`), which would otherwise inject label noise and cross-split leakage. After deduplication left `66,685` `real` (`42.02%`) and `92,017` `fake` (`57.98%`), we preserved the exact ratio across all partitions via deterministic stratified `80/10/10` splitting (`seed=42`) and prioritized threshold-independent **ROC-AUC** and **F1-Score** (alongside per-class Precision/Recall and confusion matrices) rather than relying on raw Accuracy alone.
+
+4. **Why resolve class labels by name (`["Fake", "Real"] → real: 0, fake: 1`) instead of trusting raw integer indices?**
+   In `Hemg/deepfake-and-real-images`, the Hugging Face `ClassLabel` feature orders classes as `0=Fake, 1=Real`—the inverse of our canonical contract (`real: 0, fake: 1`). Explicitly mapping `features["label"].names` case-insensitively in `src/data/hf_loader.py` (and raising `ValueError` on unexpected or inconsistent names) eliminates silent label inversion across training, evaluation, checkpoints, and UI inference.
+
+### Stage 2 — Fair Training Protocol & Checkpoint Export (Phase 2)
+
+5. **Why avoid strong JPEG recompression, heavy blur, or geometric warps during augmentation?**
    GAN and diffusion manipulators leave subtle high-frequency and upsampling/blending traces in pixel neighborhoods. Aggressive JPEG recompression or Gaussian blur destroys those discriminative artifacts and degrades generalization; therefore we restrict augmentation to artifact-preserving `RandomHorizontalFlip(0.5)` and mild `ColorJitter` (`0.05` / `0.01`).
 
-4. **Why did `ConvNeXt-Small` outperform `EfficientNetV2-M` and slightly edge out `SwinV2-Small`?**
-   `ConvNeXt-Small` combines modern Transformer-inspired macro-design (`7x7` depthwise convolutions, inverted bottlenecks, LayerNorm, GELU, ImageNet-22k pretraining) with strong local translation-equivariant inductive bias—capturing both local texture/blending inconsistencies and mid-scale facial geometry (`98.86%` Acc, `0.9993` ROC-AUC, `181` total errors vs `194` for SwinV2-Small and `241` for EfficientNetV2-M). Meanwhile, `EfficientNetV2-M` achieves the highest precision (`99.48%`, lowest FP=`47`), making the ensemble/comparison complementary.
+6. **How is model normalization prevented from drifting between CNNs and Transformers?**
+   `tf_efficientnetv2_m.in21k_ft_in1k` expects `(0.5, 0.5, 0.5)` mean/std whereas `ConvNeXt-Small` and `SwinV2-Small` expect ImageNet `(0.485, 0.456, 0.406)` / `(0.229, 0.224, 0.225)`. Every training, evaluation, checkpoint-export, and inference path dynamically queries `timm.data.resolve_model_data_config(model)`, embeds the exact resolved stats into each `*_inference.pt` file, and validates them at load time (`atol=1e-4`).
 
-5. **How can Grad-CAM run on `SwinV2-Small`, which outputs Transformer tokens instead of 2D feature maps?**
-   In `src/models/swinv2.py`, `get_target_layer` hooks `model.layers[-1]` and `reshape_transform` converts `SwinV2` stage outputs from NHWC `(B, H, W, C)` or sequence tokens `(B, L, C)` (`H = W = sqrt(L)`) into standard NCHW `(B, C, H, W)` feature maps so gradient-weighted activation maps localize cleanly back onto the `256x256` image grid. In addition, `swin_attention.py` extracts final-stage `WindowAttention.attn_drop` maps without backward passes (`102.62 ms` vs `296.66 ms` for Grad-CAM).
+7. **Why did `ConvNeXt-Small` and `EfficientNetV2-M` stop at epoch 6 while `SwinV2-Small` ran until epoch 9?**
+   Convolutional architectures (`ConvNeXt-Small` and `EfficientNetV2-M`) carry strong built-in local translation-equivariant inductive bias (and ImageNet-22k pretraining), so both peaked early at **epoch 3** and triggered early stopping (`patience=3` on `val_roc_auc`) at **epoch 6**. Hierarchical vision transformers like `SwinV2-Small` rely on learned shifted-window self-attention and naturally converge more gradually, peaking at **epoch 6** (`0.999232` val ROC-AUC) before early stopping at **epoch 9**.
 
-6. **How do you guarantee the web app won't OOM or swap-thrash on an 8 GB MacBook Pro M2?**
-   Four safeguards keep peak RSS at `~619–638 MB` (`< 8%` of 8 GB RAM): (1) exported inference-only `*_inference.pt` weights without optimizer state (`187–203 MiB`), (2) thread-safe **Single-Model Cache** loading at most 1 model at a time and evicting sequentially during 3-model comparisons, (3) **on-demand XAI** with guaranteed `finally`-block hook removal (`0` leaked hooks), gradient clearing, `gc.collect()`, and `torch.mps.empty_cache()`, and (4) serving pre-built React (`frontend/dist/`) directly from FastAPI with zero Node.js process overhead.
+8. **Why export separate stripped `*_inference.pt` checkpoints instead of deploying `best.pt` directly?**
+   Training checkpoints (`best.pt` / `last.pt`, `~561–607 MB` each) include `AdamW` first/second moment buffers, scheduler state, and scaler state needed only for `--resume`. Stripping optimizer/training state in `src/training/export.py` cuts disk and RAM footprint by ~`67%` (`186.9–203.1 MiB` per model), embeds primitive locked metadata, and enables safe `torch.load(..., weights_only=True)` deserialization on local hardware.
 
-7. **How is model normalization prevented from drifting between CNNs and Transformers?**
-   `tf_efficientnetv2_m.in21k_ft_in1k` expects `(0.5, 0.5, 0.5)` mean/std whereas `ConvNeXt-Small` and `SwinV2-Small` expect ImageNet `(0.485, 0.456, 0.406)` / `(0.229, 0.224, 0.225)`. Every training, evaluation, checkpoint-export, and inference path dynamically queries `timm.data.resolve_model_data_config(model)` and embeds the exact resolved stats into each `*_inference.pt` file.
+### Stage 3 — Held-Out Benchmark & Error Analysis (Phase 3)
+
+9. **Why did `ConvNeXt-Small` outperform `EfficientNetV2-M` and slightly edge out `SwinV2-Small`?**
+   `ConvNeXt-Small` combines modern Transformer-inspired macro-design (`7x7` depthwise convolutions, inverted bottlenecks, LayerNorm, GELU, ImageNet-22k pretraining) with strong local translation-equivariant inductive bias—capturing both local texture/blending inconsistencies and mid-scale facial geometry (`98.86%` Acc, `0.9993` ROC-AUC, `181` total errors vs `194` for `SwinV2-Small` and `241` for `EfficientNetV2-M`) with virtually zero val-to-test drop (`0.999311 → 0.999255`).
+
+10. **Why does `EfficientNetV2-M` have the fewest False Positives (`47` FP) despite lower overall Accuracy, and when would you prefer it?**
+    `EfficientNetV2-M` is the most conservative classifier on the held-out test set, achieving the highest Precision (`99.48%`) and lowest False Positive count (`47` FP vs `57` for `ConvNeXt-Small` and `66` for `SwinV2-Small`), at the trade-off of higher False Negatives (`194` FN). In high-stakes workflows where falsely accusing authentic media carries severe reputational or legal cost (e.g., journalistic verification), minimizing FP is preferable; when catching as many manipulations as possible is the priority, `ConvNeXt-Small` (`124` FN, `98.65%` Recall) is stronger.
+
+11. **Why show a side-by-side 3-model comparison instead of building a single merged Ensemble?**
+    Cross-model error analysis on the `15,869` test images revealed only **`86` shared errors** across all three architectures versus **`49` (`ConvNeXt-Small`), `65` (`SwinV2-Small`), and `104` (`EfficientNetV2-M`) unique errors**. Our research goal was transparent architectural comparison—letting analysts inspect both consensus and disagreement alongside per-architecture XAI maps rather than hiding failure modes inside a black-box average. Those complementary error profiles directly motivate soft-voting or calibrated stacking ensembles as immediate future work.
+
+### Stage 4 — Explainable AI (Phase 4)
+
+12. **How can Grad-CAM run on `SwinV2-Small`, which outputs Transformer tokens instead of 2D feature maps?**
+    In `src/models/swinv2.py`, `get_target_layer` hooks `model.layers[-1]` and `reshape_transform` converts `SwinV2` stage outputs from NHWC `(B, H, W, C)` or sequence tokens `(B, L, C)` (`H = W = sqrt(L)`) into standard NCHW `(B, C, H, W)` feature maps so gradient-weighted activation maps localize cleanly back onto the `256x256` image grid.
+
+13. **What is the practical difference between `Grad-CAM` and `SwinV2 Attention Map`, and why is Attention ~`3x` faster (`102.62 ms` vs `296.66 ms`)?**
+    `Grad-CAM` is **class-discriminative**: it runs both a forward pass and a backward pass with respect to the predicted class logit to weight final-stage feature maps by their gradients (`296.66 ms` warm mean on M2 `mps`). `SwinV2 Attention Map` (`src/xai/swin_attention.py`) hooks final-stage `WindowAttention.attn_drop` during a **forward-only** pass with zero backward graph (`102.62 ms` warm mean, `457.19 MB` peak RAM), revealing global shifted-window spatial focus at ~`2.9x` lower latency.
+
+14. **Is a saliency heatmap always conclusive proof that the model truly "understood" the manipulation?**
+    No—and acknowledging that distinction is critical in forensic XAI. Grad-CAM and attention maps provide **spatial attribution** (where the network attended), not full causal proof. Their primary value is auditing model trustworthiness: catching shortcut learning (e.g., attention stuck on background borders instead of facial blending seams) and allowing humans to cross-verify hotspots across three distinct architectures using the interactive Opacity Slider.
+
+### Stage 5 — Local 8GB M2 Serving & Real-World Face Auto-Cropping (Phase 5)
+
+15. **How do you guarantee the web app won't OOM or swap-thrash on an 8 GB MacBook Pro M2?**
+    Four safeguards keep peak RSS at `~619–638 MB` (`< 8%` of 8 GB RAM): (1) stripped inference-only `*_inference.pt` weights without optimizer state (`187–203 MiB`), (2) thread-safe **Single-Model Cache** loading at most 1 model at a time and evicting sequentially during 3-model comparisons, (3) **on-demand XAI** with guaranteed `finally`-block hook removal (`0` leaked hooks), gradient clearing, `gc.collect()`, and `torch.mps.empty_cache()`, and (4) serving pre-built React (`frontend/dist/`) directly from FastAPI with zero Node.js process overhead.
+
+16. **Why add offline Auto Face Detection & Cropping (`YuNet`) plus EXIF Auto-Orientation for uploaded images, and why bypass it on curated test samples?**
+    All three models were trained on tight `256x256` face crops (`Hemg/deepfake-and-real-images`). When a user uploads a real-world half-body portrait (e.g., `1546x1600` where the manipulated face is ~`10%` of the frame), squashing the entire frame to `256x256` shrinks the face to ~`70 px` and erases blending seams—causing all three models to misclassify an obvious face-swap as `96.3%–98.3% REAL`. Adding `PIL.ImageOps.exif_transpose` and offline OpenCV `cv2.FaceDetectorYN` (`YuNet`, `227 KB` ONNX at `src/app/assets/face_detection_yunet_2023mar.onnx`, zero extra dependencies) automatically crops the primary face (`[367, 72, 1013, 718]`), flipping all three models on that exact image to **`72.1% / 73.6% / 97.0% FAKE`** (`507.4 MB` peak RAM) while aligning Grad-CAM/Attention overlays 1:1 with the cropped face. Curated `artifacts/samples/` images always return `sample_bypassed` so Phase 3 benchmark figures stay 100% reproducible.
+
+17. **What happens if a user uploads an image with no face or an already tightly cropped face?**
+    `FaceCropper` (`src/app/face_crop.py`) degrades gracefully with zero errors: if the detected primary face already covers `>= 45%` of a near-square frame (`aspect_ratio <= 1.20`, or the padded square crop covers `>= 98%` of the image), it keeps the original frame (`skipped_already_cropped`); if no face is detected above `score_threshold=0.6`, it runs full-frame inference (`no_face_detected`); and users can manually disable it at any time via the **Auto Face Crop** toggle (`disabled`), with the exact crop status and bounding box surfaced in the UI telemetry badge.
