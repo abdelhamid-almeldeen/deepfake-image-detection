@@ -242,21 +242,49 @@ export default function App() {
     executePrediction({ sample });
   };
 
-  const handleInspectSampleFromOverview = (sample) => {
-    if (!sample) {
+  const handleInspectSampleFromOverview = async (item) => {
+    if (!item) {
       setActiveTab("detector");
       return;
     }
     setActiveTab("detector");
+    setSingleResult(null);
+    setCompareResult(null);
+    setErrorBanner(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+
+    if (item.isStaticAsset) {
+      setSelectedSample(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      try {
+        const response = await fetch(item.image_url);
+        if (!response.ok) {
+          throw new Error(`Failed to load ${item.image_url} (HTTP ${response.status}).`);
+        }
+        const blob = await response.blob();
+        const file = new File([blob], item.filename || "plate.jpg", {
+          type: blob.type || "image/jpeg",
+        });
+        setSelectedFile(file);
+        executePrediction({ file });
+      } catch (err) {
+        setErrorBanner({
+          code: "plate_load_failed",
+          status: 0,
+          message: err?.message || "Unable to load the selected overview image.",
+        });
+      }
+      return;
+    }
+
     setSelectedFile(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
-    setSelectedSample(sample);
-    setSingleResult(null);
-    setCompareResult(null);
-    executePrediction({ sample });
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    setSelectedSample(item);
+    executePrediction({ sample: item });
   };
 
   const handleClearSample = () => {
@@ -397,8 +425,6 @@ export default function App() {
 
       {activeTab === "overview" ? (
         <OverviewPage
-          samples={samples}
-          samplesLoading={samplesLoading}
           reports={reports}
           onOpenDetector={() => {
             setActiveTab("detector");

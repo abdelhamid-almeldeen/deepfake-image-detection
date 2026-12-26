@@ -67,37 +67,54 @@ const PIPELINE_STEPS = [
   },
 ];
 
-function selectTriptychSamples(samples) {
-  if (!Array.isArray(samples) || samples.length === 0) {
-    return [];
-  }
-  const byId = new Map(samples.map((item) => [item.id, item]));
-  const preferred = [
-    { sample: byId.get("real_004"), role: "Authentic Reference", slot: "left" },
-    { sample: byId.get("fake_001"), role: "Challenging Synthetic", slot: "center" },
-    { sample: byId.get("fake_004"), role: "Synthetic Reference", slot: "right" },
-  ];
-
-  if (preferred.every((entry) => entry.sample)) {
-    return preferred;
-  }
-
-  return samples.slice(0, 3).map((sample, idx) => ({
-    sample,
-    role: `${sample.category ? `${sample.category} ` : ""}${sample.label_name === "fake" ? "Synthetic" : "Authentic"}`,
-    slot: idx === 1 ? "center" : idx === 0 ? "left" : "right",
-  }));
-}
+const OVERVIEW_TRIPTYCH_PLATES = [
+  {
+    id: "overview_real_left",
+    title: "Real",
+    role: "Authentic Example",
+    badge: "REAL",
+    label_name: "real",
+    slot: "left",
+    filename: "real-left.jpg",
+    image_url: "/overview/real-left.jpg",
+    objectPosition: "50% 25%",
+    alt: "Authentic portrait photo (Real)",
+    isStaticAsset: true,
+  },
+  {
+    id: "overview_man_fake",
+    title: "Fake",
+    role: "Synthetic Example",
+    badge: "FAKE",
+    label_name: "fake",
+    slot: "center",
+    filename: "man-fake.jpg",
+    image_url: "/overview/man-fake.jpg",
+    objectPosition: "50% 50%",
+    alt: "Portrait of a man with synthetic face mask overlay (Fake)",
+    isStaticAsset: true,
+  },
+  {
+    id: "overview_real_right",
+    title: "Real",
+    role: "Authentic Example",
+    badge: "REAL",
+    label_name: "real",
+    slot: "right",
+    filename: "real-right.jpg",
+    image_url: "/overview/real-right.jpg",
+    objectPosition: "50% 30%",
+    alt: "Authentic portrait photo holding a robot (Real)",
+    isStaticAsset: true,
+  },
+];
 
 export default function OverviewPage({
-  samples,
-  samplesLoading,
   reports,
   onOpenDetector,
   onOpenBenchmarks,
   onInspectSample,
 }) {
-  const triptych = selectTriptychSamples(samples);
   const modelsMap = reports?.models || {};
   const audit = reports?.dataset_audit;
 
@@ -133,59 +150,44 @@ export default function OverviewPage({
         </div>
       </section>
 
-      <section className="editorial-triptych-section" aria-label="Curated Held-Out Sample Plates">
-        {triptych.length > 0 ? (
-          <div className="editorial-triptych">
-            {triptych.map(({ sample, role, slot }) => (
-              <button
-                key={sample.id}
-                type="button"
-                className={`triptych-plate ${slot === "center" ? "triptych-plate-center" : ""}`}
-                onClick={() => onInspectSample(sample)}
-                aria-label={`Inspect curated sample ${sample.id} (${sample.label_name}) in Detector`}
-              >
-                <div className="triptych-frame">
-                  <img
-                    src={sample.image_url}
-                    alt={`${sample.id} — ${role}`}
-                    loading="eager"
-                  />
-                </div>
-                <div className="triptych-caption">
-                  <div className="triptych-caption-main">
-                    <span className="triptych-id">{sample.id}</span>
-                    <span className="triptych-role">{role}</span>
-                  </div>
-                  <span className="triptych-inspect">Inspect ↗</span>
-                </div>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="editorial-triptych">
-            {["Plate I", "Plate II", "Plate III"].map((label, idx) => (
-              <div
-                key={label}
-                className={`triptych-plate ${idx === 1 ? "triptych-plate-center" : ""}`}
-              >
-                <div className="triptych-frame">
-                  <div className="triptych-placeholder">
-                    {samplesLoading ? "Loading plate..." : label}
-                  </div>
-                </div>
-                <div className="triptych-caption">
-                  <div className="triptych-caption-main">
-                    <span className="triptych-id">{label}</span>
-                    <span className="triptych-role">Held-Out Test Sample</span>
-                  </div>
-                </div>
+      <section className="editorial-triptych-section" aria-label="Featured Real and Synthetic Plates">
+        <div className="editorial-triptych">
+          {OVERVIEW_TRIPTYCH_PLATES.map((plate) => (
+            <button
+              key={plate.id}
+              type="button"
+              className={`triptych-plate ${plate.slot === "center" ? "triptych-plate-center" : ""}`}
+              onClick={() => onInspectSample(plate)}
+              aria-label={`Inspect ${plate.title} sample (${plate.role}) in Detector`}
+            >
+              <div className="triptych-frame">
+                <img
+                  src={plate.image_url}
+                  alt={plate.alt}
+                  style={{ objectPosition: plate.objectPosition }}
+                  loading="eager"
+                />
+                <span
+                  className={`triptych-gt-badge ${
+                    plate.label_name === "fake" ? "gt-fake" : "gt-real"
+                  }`}
+                >
+                  {plate.badge}
+                </span>
               </div>
-            ))}
-          </div>
-        )}
+              <div className="triptych-caption">
+                <div className="triptych-caption-main">
+                  <span className="triptych-id">{plate.title}</span>
+                  <span className="triptych-role">{plate.role}</span>
+                </div>
+                <span className="triptych-inspect">Inspect ↗</span>
+              </div>
+            </button>
+          ))}
+        </div>
 
         <p className="triptych-footnote">
-          Select any curated plate above to launch immediate forensic detection and spatial
+          Select any plate above to launch immediate forensic detection and spatial
           attribution in the Detector, or upload your own image.
         </p>
       </section>
