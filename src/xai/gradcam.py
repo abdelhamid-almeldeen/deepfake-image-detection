@@ -1,4 +1,4 @@
-"""On-demand Grad-CAM generator for EfficientNetV2-M, ConvNeXt-Small, and SwinV2-Small."""
+"""On-demand HiResCAM (Grad-CAM API) generator for the three locked backbones."""
 
 from __future__ import annotations
 
@@ -32,7 +32,12 @@ def generate_gradcam(
     alpha: float = 0.45,
     device: str | torch.device | None = None,
 ) -> XAIResult:
-    """Compute an on-demand ``256x256`` Grad-CAM explanation with full cleanup."""
+    """Compute an on-demand ``256x256`` HiResCAM explanation with full cleanup.
+
+    Preserves ``method="gradcam"`` and the original public signature for API and
+    frontend compatibility while using elementwise HiResCAM weighting and a
+    binary logit-contrast target score when ``logits.shape[1] == 2``.
+    """
 
     if target_class is not None and (
         isinstance(target_class, bool)
@@ -59,7 +64,6 @@ def generate_gradcam(
     score: torch.Tensor | None = None
     act_map: torch.Tensor | None = None
     grad_map: torch.Tensor | None = None
-    weights: torch.Tensor | None = None
     cam: torch.Tensor | None = None
 
     started = time.perf_counter()
@@ -91,7 +95,11 @@ def generate_gradcam(
                 resolved_target = (
                     int(target_class) if target_class is not None else predicted_class
                 )
-                score = logits[0, resolved_target]
+                score = (
+                    logits[0, resolved_target] - logits[0, 1 - resolved_target]
+                    if logits.dim() == 2 and logits.shape[1] == 2
+                    else logits[0, resolved_target]
+                )
                 score.backward()
                 mem.sample()
 
@@ -116,8 +124,7 @@ def generate_gradcam(
                     f"{tuple(act_map.shape)} and {tuple(grad_map.shape)}."
                 )
 
-            weights = grad_map.float().mean(dim=(2, 3), keepdim=True)
-            cam = torch.relu((weights * act_map.float()).sum(dim=1)).squeeze(0)
+            cam = torch.relu((grad_map.float() * act_map.float()).sum(dim=1)).squeeze(0)
             heatmap = normalize_heatmap(
                 cam.detach().cpu().numpy(),
                 output_size=(factory.IMAGE_SIZE, factory.IMAGE_SIZE),
@@ -132,7 +139,7 @@ def generate_gradcam(
             remove_hook_handles(handles)
             activations.clear()
             gradients.clear()
-            del prepared, tensor_input, logits, score, act_map, grad_map, weights, cam
+            del prepared, tensor_input, logits, score, act_map, grad_map, cam
             clear_model_gradients(model)
             model.train(was_training)
             cleanup_memory()

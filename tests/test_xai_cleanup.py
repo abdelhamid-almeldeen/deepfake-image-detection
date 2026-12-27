@@ -282,3 +282,70 @@ def test_xai_edge_cases_target_validation_training_state_device_and_resize(built
     assert res_attn.heatmap.shape == (256, 256)
     assert res_attn.overlay_image.size == (256, 256)
     assert count_registered_hooks(swin) == 0
+
+
+class _SpatialAttributionProbe(torch.nn.Module):
+    """Minimal ConvNeXt-shaped module exposing a 16x16 target stage for attribution tests."""
+
+    def __init__(self, left_weight: float, right_weight: float, contrast_only: bool = False):
+        super().__init__()
+        self._deepfake_short_name = "convnext_small"
+        self.num_classes = 2
+        self.contrast_only = contrast_only
+        self.stages = torch.nn.ModuleList([torch.nn.Identity()])
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
+        mask = torch.zeros(1, 1, 16, 16, dtype=torch.float32)
+        mask[:, :, :, :8] = left_weight
+        mask[:, :, :, 8:] = right_weight
+        self.register_buffer("spatial_mask", mask)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Reduce input to a uniform 1x1x16x16 positive activation grid that depends on x.
+        feat = torch.nn.functional.adaptive_avg_pool2d(x.mean(dim=1, keepdim=True), (16, 16))
+        feat = self.stages[0](feat)
+        weighted = (feat * self.spatial_mask).sum(dim=(1, 2, 3)) + self.anchor
+        if self.contrast_only:
+            # logit_0 is independent of feat; logit_1 carries the spatial signal.
+            return torch.stack([self.anchor.expand_as(weighted), weighted], dim=1)
+        return torch.stack([weighted, torch.zeros_like(weighted)], dim=1)
+
+
+def test_gradcam_uses_elementwise_hirescam_weighting():
+    probe = _SpatialAttributionProbe(left_weight=2.0, right_weight=-1.0).eval()
+    image = _synthetic_pil_image(seed=91)
+    ones = torch.ones(1, 3, 256, 256, dtype=torch.float32)
+
+    result = generate_gradcam(probe, image, input_tensor=ones, target_class=0)
+    left_mean = float(result.heatmap[:, :128].mean())
+    right_mean = float(result.heatmap[:, 128:].mean())
+
+    # Standard Grad-CAM averages (+2, -1) -> +0.5 uniformly, producing a flat map.
+    # Elementwise HiResCAM preserves the positive left half and zeroes the right half.
+    assert np.isfinite(result.heatmap).all()
+    assert left_mean > 0.8
+    assert right_mean < 0.2
+    assert count_registered_hooks(probe) == 0
+    _assert_all_grads_cleared(probe)
+
+
+def test_gradcam_uses_binary_class_contrast_logit_score():
+    probe = _SpatialAttributionProbe(
+        left_weight=-1.0,
+        right_weight=1.0,
+        contrast_only=True,
+    ).eval()
+    image = _synthetic_pil_image(seed=92)
+    ones = torch.ones(1, 3, 256, 256, dtype=torch.float32)
+
+    res_real = generate_gradcam(probe, image, input_tensor=ones, target_class=0)
+    res_fake = generate_gradcam(probe, image, input_tensor=ones, target_class=1)
+
+    # Without logit contrast (logits[0, 0] alone), target_class=0 has zero gradient.
+    # With logits[0, 0] - logits[0, 1], target_class=0 flips the sign and highlights left.
+    assert float(res_real.heatmap[:, :128].mean()) > 0.8
+    assert float(res_real.heatmap[:, 128:].mean()) < 0.2
+    assert float(res_fake.heatmap[:, 128:].mean()) > 0.8
+    assert float(res_fake.heatmap[:, :128].mean()) < 0.2
+    assert not np.allclose(res_real.heatmap, res_fake.heatmap)
+    assert count_registered_hooks(probe) == 0
+    _assert_all_grads_cleared(probe)
