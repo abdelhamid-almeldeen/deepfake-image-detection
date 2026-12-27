@@ -349,3 +349,17 @@ def test_gradcam_uses_binary_class_contrast_logit_score():
     assert not np.allclose(res_real.heatmap, res_fake.heatmap)
     assert count_registered_hooks(probe) == 0
     _assert_all_grads_cleared(probe)
+
+
+def test_gradcam_handles_degenerate_all_zero_post_relu_map():
+    probe = _SpatialAttributionProbe(left_weight=-1.0, right_weight=-1.0).eval()
+    image = _synthetic_pil_image(seed=93)
+    ones = torch.ones(1, 3, 256, 256, dtype=torch.float32)
+
+    result = generate_gradcam(probe, image, input_tensor=ones, target_class=0)
+    assert result.heatmap.shape == (256, 256)
+    assert result.heatmap.dtype == np.float32
+    assert np.isfinite(result.heatmap).all()
+    assert np.all(result.heatmap == 0.0)
+    assert count_registered_hooks(probe) == 0
+    _assert_all_grads_cleared(probe)

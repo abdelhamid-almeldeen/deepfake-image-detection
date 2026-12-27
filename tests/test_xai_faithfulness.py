@@ -30,7 +30,14 @@ SAMPLES_DIR = REPO_ROOT / "artifacts" / "samples"
 
 LOCKED_MODELS = ("efficientnetv2_m", "convnext_small", "swinv2_small")
 BENCHMARK_SAMPLES = ("real_004", "fake_004", "fake_005", "fake_001")
-FACIAL_FOCUS_SAMPLES = ("real_004", "fake_004", "fake_005")
+FACIAL_FOCUS_MIN_RATIO = {
+    "efficientnetv2_m": (0.5, ("real_004", "fake_004", "fake_005")),
+}
+MIN_MEAN_OCC_CORR = {
+    "efficientnetv2_m": 0.0,
+    "convnext_small": 0.44,
+    "swinv2_small": 0.0,
+}
 ALL_CURATED_SAMPLES = tuple(f"{cls}_{idx:03d}" for cls in ("real", "fake") for idx in range(1, 7))
 
 
@@ -161,21 +168,21 @@ def test_real_checkpoint_xai_faithfulness_and_non_collapse(short_name: str):
             occ_corrs.append(_pearson_corr(heatmaps[sample_id], occ_map))
 
         mean_occ_corr = float(np.mean(occ_corrs))
-        assert mean_occ_corr > 0.0, (
-            f"{short_name} mean occlusion correlation must be positive; got {mean_occ_corr:.3f} "
+        min_occ_corr = MIN_MEAN_OCC_CORR[short_name]
+        assert mean_occ_corr > 0.0 and mean_occ_corr >= min_occ_corr, (
+            f"{short_name} mean occlusion correlation {mean_occ_corr:.3f} must exceed 0.0 "
+            f"and meet threshold >= {min_occ_corr:.2f} "
             f"({dict(zip(BENCHMARK_SAMPLES, [round(c, 3) for c in occ_corrs]))})."
         )
-        if short_name == "convnext_small":
-            assert mean_occ_corr >= 0.44, (
-                f"convnext_small occlusion faithfulness regressed: {mean_occ_corr:.3f} < 0.44."
-            )
 
-        # 4. EfficientNetV2-M focuses on the face rather than image borders.
-        if short_name == "efficientnetv2_m":
-            for sample_id in FACIAL_FOCUS_SAMPLES:
+        # 4. Facial focus check (EfficientNetV2-M focuses on the face rather than borders).
+        focus_rule = FACIAL_FOCUS_MIN_RATIO.get(short_name)
+        if focus_rule is not None:
+            min_ratio, sample_ids = focus_rule
+            for sample_id in sample_ids:
                 ratio = _center_border_ratio(heatmaps[sample_id])
-                assert ratio > 0.5, (
-                    f"efficientnetv2_m center/border ratio on {sample_id} was {ratio:.3f} <= 0.5."
+                assert ratio > min_ratio, (
+                    f"{short_name} center/border ratio on {sample_id} was {ratio:.3f} <= {min_ratio}."
                 )
     finally:
         clear_model_gradients(model)

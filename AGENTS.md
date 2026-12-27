@@ -27,7 +27,7 @@ Do **not** change these model identifiers or input dimensions without explicit u
 - Optimizer/Schedule: `AdamW` + Cosine Annealing LR with `1` warmup epoch, mixed precision `auto` (`bf16` on L4/A100, `fp16` on T4), early stopping on `val_roc_auc` (max `10` epochs, `patience=3`).
 
 ## 5. Local M2 8GB RAM & XAI Rules (Phases 4 & 5)
-- Generate XAI maps (**Grad-CAM** on all 3 models with `reshape_transform` for `SwinV2-Small`, plus optional **SwinV2 Attention Map**) **on demand only**.
+- Generate XAI maps (**HiResCAM / Grad-CAM** via `method="gradcam"` on all 3 models with `reshape_transform` for `SwinV2-Small`, plus optional **SwinV2 Attention Map**) **on demand only**.
 - In multi-model comparisons on MacBook M2 (8GB Unified RAM), load/run models **sequentially** (single-model cache), never keep all 3 active with backward graphs simultaneously.
 - After every XAI pass, remove all forward/backward hooks, clear gradients/tensors, and call `gc.collect()` + `torch.mps.empty_cache()` (when MPS is available).
 - For production/defense serving, serve built React (`frontend/dist/`) statically from FastAPI on `http://localhost:8000` so Node.js is not running during the demo.

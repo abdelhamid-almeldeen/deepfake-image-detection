@@ -15,9 +15,27 @@ from src.models import convnext, efficientnetv2, factory, swinv2
 from src.models.swinv2 import reshape_transform
 
 EXPECTED_TARGET_SPECS = {
-    "efficientnetv2_m": ("bn2", 1280, (8, 8)),
-    "convnext_small": ("stages[-1]", 768, (8, 8)),
-    "swinv2_small": ("layers[-2]", 384, (16, 16)),
+    "efficientnetv2_m": (
+        efficientnetv2,
+        "bn2",
+        1280,
+        (8, 8),
+        lambda m: m.bn2,
+    ),
+    "convnext_small": (
+        convnext,
+        "stages[-1]",
+        768,
+        (8, 8),
+        lambda m: m.stages[-1],
+    ),
+    "swinv2_small": (
+        swinv2,
+        "layers[-2]",
+        384,
+        (16, 16),
+        lambda m: m.layers[-2],
+    ),
 }
 
 LOCKED_MODELS = {
@@ -77,15 +95,10 @@ def test_resolved_normalization_matches_timm_data_config(built):
 
 def test_target_layer_hooks_produce_four_dimensional_feature_maps(built):
     short_name, _, _, _, model = built
-    expected_layer_name, expected_channels, (expected_h, expected_w) = EXPECTED_TARGET_SPECS[
-        short_name
-    ]
-    module_map = {
-        "efficientnetv2_m": efficientnetv2,
-        "convnext_small": convnext,
-        "swinv2_small": swinv2,
-    }
-    assert module_map[short_name].NATIVE_XAI_LAYER == expected_layer_name
+    model_module, expected_layer_name, expected_channels, (expected_h, expected_w), get_expected = (
+        EXPECTED_TARGET_SPECS[short_name]
+    )
+    assert model_module.NATIVE_XAI_LAYER == expected_layer_name
 
     target = factory.get_target_layer(model)
     captured: list[torch.Tensor] = []
@@ -117,12 +130,7 @@ def test_target_layer_hooks_produce_four_dimensional_feature_maps(built):
 
     assert feature_map.dim() == 4
     assert feature_map.shape == (1, expected_channels, expected_h, expected_w)
-    if short_name == "efficientnetv2_m":
-        assert target is model.bn2
-    elif short_name == "convnext_small":
-        assert target is model.stages[-1]
-    else:
-        assert target is model.layers[-2]
+    assert target is get_expected(model)
 
 
 def test_swinv2_reshape_transform_handles_nhwc_and_token_outputs():
