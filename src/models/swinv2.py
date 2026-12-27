@@ -10,7 +10,7 @@ import torch.nn as nn
 
 MODEL_NAME = "swinv2_small_window8_256.ms_in1k"
 SHORT_NAME = "swinv2_small"
-NATIVE_XAI_LAYER = "layers[-1]"
+NATIVE_XAI_LAYER = "layers[-2]"
 
 
 def build_model(
@@ -37,9 +37,9 @@ def build_model(
 
 
 def get_target_layer(model: nn.Module) -> nn.Module:
-    """Return the final SwinV2 stage for Grad-CAM / attention extraction."""
+    """Return the penultimate ``16x16`` SwinV2 stage for HiResCAM / Grad-CAM."""
 
-    return model.layers[-1]
+    return model.layers[-2]
 
 
 def get_attention_module(model: nn.Module) -> nn.Module:
