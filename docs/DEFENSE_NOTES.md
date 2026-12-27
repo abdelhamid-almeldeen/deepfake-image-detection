@@ -14,9 +14,9 @@ Evidence-backed technical briefing and 5-minute defense runbook. Every metric be
 
 | Architecture Family | Short Name | Locked `timm` Model Tag | Params | Native Normalization (`timm`) | XAI Methods |
 | :--- | :--- | :--- | :---: | :--- | :--- |
-| **MBConv / Fused-MBConv CNN** | `efficientnetv2_m` | `tf_efficientnetv2_m.in21k_ft_in1k` | ~54.4M | `(0.5, 0.5, 0.5)` / `(0.5, 0.5, 0.5)` | Grad-CAM (`conv_head`) |
-| **Modernized Pure CNN** | `convnext_small` | `convnext_small.fb_in22k_ft_in1k` | ~50.2M | ImageNet `(0.485, 0.456, 0.406)` / `(0.229, 0.224, 0.225)` | Grad-CAM (`stages[-1]`) |
-| **Hierarchical Shifted-Window Transformer** | `swinv2_small` | `swinv2_small_window8_256.ms_in1k` | ~49.7M | ImageNet `(0.485, 0.456, 0.406)` / `(0.229, 0.224, 0.225)` | Grad-CAM (`layers[-1]` + `reshape_transform`) & SwinV2 Attention Map |
+| **MBConv / Fused-MBConv CNN** | `efficientnetv2_m` | `tf_efficientnetv2_m.in21k_ft_in1k` | ~54.4M | `(0.5, 0.5, 0.5)` / `(0.5, 0.5, 0.5)` | HiResCAM (`bn2`, `8x8`, API `gradcam`) |
+| **Modernized Pure CNN** | `convnext_small` | `convnext_small.fb_in22k_ft_in1k` | ~50.2M | ImageNet `(0.485, 0.456, 0.406)` / `(0.229, 0.224, 0.225)` | HiResCAM (`stages[-1]`, `8x8`, API `gradcam`) |
+| **Hierarchical Shifted-Window Transformer** | `swinv2_small` | `swinv2_small_window8_256.ms_in1k` | ~49.7M | ImageNet `(0.485, 0.456, 0.406)` / `(0.229, 0.224, 0.225)` | HiResCAM (`layers[-2]`, `16x16` + `reshape_transform`, API `gradcam`) & SwinV2 Attention Map (`layers[-1].blocks[-1]`) |
 
 ---
 
@@ -173,11 +173,11 @@ Open **`http://localhost:8000`** in Chrome/Safari.
 
 ### Stage 4 — Explainable AI (Phase 4)
 
-12. **How can Grad-CAM run on `SwinV2-Small`, which outputs Transformer tokens instead of 2D feature maps?**
-    In `src/models/swinv2.py`, `get_target_layer` hooks `model.layers[-1]` and `reshape_transform` converts `SwinV2` stage outputs from NHWC `(B, H, W, C)` or sequence tokens `(B, L, C)` (`H = W = sqrt(L)`) into standard NCHW `(B, C, H, W)` feature maps so gradient-weighted activation maps localize cleanly back onto the `256x256` image grid.
+12. **How can Grad-CAM / HiResCAM run on `SwinV2-Small`, which outputs Transformer tokens instead of 2D feature maps?**
+    In `src/models/swinv2.py`, `get_target_layer` hooks the penultimate `16x16` stage `model.layers[-2]` (avoiding the static center-blob collapse observed at `layers[-1]`, reducing `Corr(real_004, fake_004)` from `+1.000` to `+0.343`), and `reshape_transform` converts `SwinV2` stage outputs from NHWC `(B, H, W, C)` or sequence tokens `(B, L, C)` (`H = W = sqrt(L)`) into standard NCHW `(B, C, H, W)` feature maps. `src/xai/gradcam.py` computes elementwise **HiResCAM** with a binary logit-contrast score (`logits[0, t] - logits[0, 1 - t]`) while keeping `method="gradcam"` for API compatibility.
 
-13. **What is the practical difference between `Grad-CAM` and `SwinV2 Attention Map`, and why is Attention ~`3x` faster (`102.62 ms` vs `296.66 ms`)?**
-    `Grad-CAM` is **class-discriminative**: it runs both a forward pass and a backward pass with respect to the predicted class logit to weight final-stage feature maps by their gradients (`296.66 ms` warm mean on M2 `mps`). `SwinV2 Attention Map` (`src/xai/swin_attention.py`) hooks final-stage `WindowAttention.attn_drop` during a **forward-only** pass with zero backward graph (`102.62 ms` warm mean, `457.19 MB` peak RAM), revealing global shifted-window spatial focus at ~`2.9x` lower latency.
+13. **Why does `EfficientNetV2-M` hook `bn2` instead of `conv_head` (or `blocks[-2]`), and how does `Grad-CAM` differ from `SwinV2 Attention Map`?**
+    Hooking `model.conv_head` (pre-BN/SiLU) caused negative face activations before ReLU, inverting attribution (`occ_pos = -0.161` on 4 benchmark samples, `center/border = 0.09` on `real_004`). Moving to post-BN/SiLU **`model.bn2`** (`8x8`, `1280` channels) restores facial localization across real and fake samples (`occ_pos` 12-sample mean **`+0.383`**, `occ_raw` `+0.354`, `center/border = [2.88, 2.55, 2.79]` on `real_004/fake_004/fake_005`, `rvf_corr = +0.734`) — outperforming `model.blocks[-2]` (`8x8`, `304` channels, which failed `center/border` on `real_004` at `0.21` and `real_005` at `0.04`). Meanwhile, `Grad-CAM` / HiResCAM is **class-discriminative** (forward + backward pass), whereas `SwinV2 Attention Map` (`src/xai/swin_attention.py`) hooks final-stage `model.layers[-1].blocks[-1].attn.attn_drop` during a **forward-only** pass (~`102.62 ms` warm mean on M2 `mps`, zero backward graph).
 
 14. **Is a saliency heatmap always conclusive proof that the model truly "understood" the manipulation?**
     No—and acknowledging that distinction is critical in forensic XAI. Grad-CAM and attention maps provide **spatial attribution** (where the network attended), not full causal proof. Their primary value is auditing model trustworthiness: catching shortcut learning (e.g., attention stuck on background borders instead of facial blending seams) and allowing humans to cross-verify hotspots across three distinct architectures using the interactive Opacity Slider.
