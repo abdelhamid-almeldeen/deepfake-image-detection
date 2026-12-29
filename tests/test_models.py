@@ -11,8 +11,32 @@ import math
 import pytest
 import torch
 
-from src.models import factory
+from src.models import convnext, efficientnetv2, factory, swinv2
 from src.models.swinv2 import reshape_transform
+
+EXPECTED_TARGET_SPECS = {
+    "efficientnetv2_m": (
+        efficientnetv2,
+        "bn2",
+        1280,
+        (8, 8),
+        lambda m: m.bn2,
+    ),
+    "convnext_small": (
+        convnext,
+        "stages[-1]",
+        768,
+        (8, 8),
+        lambda m: m.stages[-1],
+    ),
+    "swinv2_small": (
+        swinv2,
+        "layers[-2]",
+        384,
+        (16, 16),
+        lambda m: m.layers[-2],
+    ),
+}
 
 LOCKED_MODELS = {
     "efficientnetv2_m": (
@@ -71,6 +95,11 @@ def test_resolved_normalization_matches_timm_data_config(built):
 
 def test_target_layer_hooks_produce_four_dimensional_feature_maps(built):
     short_name, _, _, _, model = built
+    model_module, expected_layer_name, expected_channels, (expected_h, expected_w), get_expected = (
+        EXPECTED_TARGET_SPECS[short_name]
+    )
+    assert model_module.NATIVE_XAI_LAYER == expected_layer_name
+
     target = factory.get_target_layer(model)
     captured: list[torch.Tensor] = []
 
@@ -90,14 +119,18 @@ def test_target_layer_hooks_produce_four_dimensional_feature_maps(built):
     if short_name == "swinv2_small":
         assert reshape is not None
         feature_map = reshape(feature_map)
+        attn_module = swinv2.get_attention_module(model)
+        assert attn_module is model.layers[-1].blocks[-1].attn.attn_drop or (
+            attn_module is model.layers[-1].blocks[-1].attn.softmax
+        )
+        _, input_resolution = swinv2.get_attention_geometry(model)
+        assert input_resolution == (8, 8)
     else:
         assert reshape is None
 
     assert feature_map.dim() == 4
-    assert feature_map.shape[0] == 1
-    assert feature_map.shape[1] == model.num_features
-    assert feature_map.shape[2] > 0 and feature_map.shape[3] > 0
-    assert feature_map.shape[2] * feature_map.shape[3] == 64
+    assert feature_map.shape == (1, expected_channels, expected_h, expected_w)
+    assert target is get_expected(model)
 
 
 def test_swinv2_reshape_transform_handles_nhwc_and_token_outputs():

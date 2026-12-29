@@ -7,7 +7,7 @@ import torch.nn as nn
 
 MODEL_NAME = "tf_efficientnetv2_m.in21k_ft_in1k"
 SHORT_NAME = "efficientnetv2_m"
-NATIVE_XAI_LAYER = "conv_head"
+NATIVE_XAI_LAYER = "bn2"
 
 
 def build_model(
@@ -34,6 +34,6 @@ def build_model(
 
 
 def get_target_layer(model: nn.Module) -> nn.Module:
-    """Return the final convolution stage used for Grad-CAM."""
+    """Return the post-BN/SiLU head layer used for Grad-CAM / HiResCAM."""
 
-    return model.conv_head
+    return model.bn2
