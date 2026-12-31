@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchHealth, fetchReports, fetchSamples, runPrediction } from "./api.js";
+import {
+  fetchHealth,
+  fetchReports,
+  fetchSamples,
+  runMultiFacePrediction,
+  runPrediction,
+} from "./api.js";
 import BenchmarkDashboard from "./components/BenchmarkDashboard.jsx";
 import CompareResultsGrid from "./components/CompareResultsGrid.jsx";
 import DropzoneUpload from "./components/DropzoneUpload.jsx";
 import ErrorBanner from "./components/ErrorBanner.jsx";
+import MultiFaceResultsPanel from "./components/MultiFaceResultsPanel.jsx";
 import OverviewPage from "./components/OverviewPage.jsx";
 import SamplePicker from "./components/SamplePicker.jsx";
 import TelemetryPanel from "./components/TelemetryPanel.jsx";
@@ -65,6 +72,10 @@ export default function App() {
   const [predicting, setPredicting] = useState(false);
   const [singleResult, setSingleResult] = useState(null);
   const [compareResult, setCompareResult] = useState(null);
+  const [multiFaceResult, setMultiFaceResult] = useState(null);
+  const [selectedFaceIndex, setSelectedFaceIndex] = useState(null);
+  const [faceXaiCache, setFaceXaiCache] = useState({});
+  const [faceXaiLoading, setFaceXaiLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState(null);
 
   const models = health?.models?.length ? health.models : FALLBACK_MODELS;
@@ -72,8 +83,25 @@ export default function App() {
     () => models.find((item) => item.short_name === selectedModel) || models[0],
     [models, selectedModel]
   );
+  const activeModelParam = compareAll ? "all" : selectedModel;
+  const activeXaiParam =
+    compareAll && xaiMode === "swin_attention" ? "gradcam" : xaiMode;
+  const activeFaceXaiKey =
+    multiFaceResult && selectedFaceIndex != null
+      ? `${selectedFaceIndex}:${activeModelParam}:${activeXaiParam}`
+      : null;
+  const activeFaceXaiResult = activeFaceXaiKey ? faceXaiCache[activeFaceXaiKey] || null : null;
   const activePreviewUrl = selectedSample ? selectedSample.image_url : uploadPreviewUrl;
   const hasInputSource = Boolean(selectedFile || selectedSample);
+
+  const clearAnalysisResults = useCallback(() => {
+    setSingleResult(null);
+    setCompareResult(null);
+    setMultiFaceResult(null);
+    setSelectedFaceIndex(null);
+    setFaceXaiCache({});
+    setFaceXaiLoading(false);
+  }, []);
 
   const refreshHealth = useCallback(async ({ autoSelectAvailable = false } = {}) => {
     setHealthLoading(true);
@@ -149,6 +177,46 @@ export default function App() {
     return () => URL.revokeObjectURL(objectUrl);
   }, [selectedFile]);
 
+  const inspectFaceXai = useCallback(
+    async (face, overrideOpts = null) => {
+      const targetFile = overrideOpts?.file || selectedFile;
+      if (!face || !targetFile) return;
+
+      const modelParam = overrideOpts?.modelParam || activeModelParam;
+      const xaiParam = overrideOpts?.xaiParam || activeXaiParam;
+      if (xaiParam === "none") return;
+
+      const cacheKey = `${face.face_index}:${modelParam}:${xaiParam}`;
+      if (!overrideOpts?.skipCache && faceXaiCache[cacheKey]) {
+        return;
+      }
+
+      setFaceXaiLoading(true);
+      setErrorBanner(null);
+      try {
+        const payload = await runPrediction({
+          file: targetFile,
+          model: modelParam,
+          xai: xaiParam,
+          alpha: opacity,
+          autoFaceCrop: false,
+          cropBox: face.box,
+        });
+        setFaceXaiCache((prev) => ({ ...prev, [cacheKey]: payload }));
+      } catch (err) {
+        setErrorBanner({
+          code: err.code || "face_xai_failed",
+          status: err.status || 0,
+          message: err.message,
+        });
+      } finally {
+        setFaceXaiLoading(false);
+        refreshHealth();
+      }
+    },
+    [activeModelParam, activeXaiParam, faceXaiCache, opacity, refreshHealth, selectedFile]
+  );
+
   const executePrediction = useCallback(
     async ({ file = null, sample = null }) => {
       if (!file && !sample) {
@@ -166,14 +234,62 @@ export default function App() {
       setPredicting(true);
       setErrorBanner(null);
       try {
+        if (file && autoFaceCrop) {
+          const facesPayload = await runMultiFacePrediction({
+            file,
+            model: modelParam,
+            autoFaceCrop: true,
+          });
+          if (Number(facesPayload?.faces_evaluated || 0) >= 1) {
+            const firstFake = facesPayload.faces.find((f) => f.ensemble?.verdict === "fake");
+            const initialFace = firstFake || facesPayload.faces[0];
+            setSingleResult(null);
+            setCompareResult(null);
+            setFaceXaiCache({});
+            setMultiFaceResult(facesPayload);
+            setSelectedFaceIndex(initialFace.face_index);
+            if (facesPayload.faces_evaluated === 1 && xaiParam !== "none") {
+              await inspectFaceXai(initialFace, {
+                file,
+                modelParam,
+                xaiParam,
+                skipCache: true,
+              });
+            }
+            return;
+          }
+          // Seamless fallback to uncropped full-frame analysis when no face is detected.
+          setMultiFaceResult(null);
+          setSelectedFaceIndex(null);
+          setFaceXaiCache({});
+          const fallbackPayload = await runPrediction({
+            file,
+            model: modelParam,
+            xai: xaiParam,
+            alpha: opacity,
+            autoFaceCrop: false,
+          });
+          if (fallbackPayload?.model === "all") {
+            setSingleResult(null);
+            setCompareResult(fallbackPayload);
+          } else {
+            setCompareResult(null);
+            setSingleResult(fallbackPayload);
+          }
+          return;
+        }
+
         const payload = await runPrediction({
           file,
           sampleId: sample?.id || null,
           model: modelParam,
           xai: xaiParam,
           alpha: opacity,
-          autoFaceCrop: sample ? false : autoFaceCrop,
+          autoFaceCrop: false,
         });
+        setMultiFaceResult(null);
+        setSelectedFaceIndex(null);
+        setFaceXaiCache({});
         if (payload?.model === "all") {
           setSingleResult(null);
           setCompareResult(payload);
@@ -192,7 +308,7 @@ export default function App() {
         refreshHealth();
       }
     },
-    [autoFaceCrop, compareAll, opacity, refreshHealth, selectedModel, xaiMode]
+    [autoFaceCrop, compareAll, inspectFaceXai, opacity, refreshHealth, selectedModel, xaiMode]
   );
 
   const handleToggleCompareMode = (enableAll) => {
@@ -214,16 +330,14 @@ export default function App() {
   const handleSelectFile = (file) => {
     if (!file) return;
     setErrorBanner(null);
-    setSingleResult(null);
-    setCompareResult(null);
+    clearAnalysisResults();
     setSelectedSample(null);
     setSelectedFile(file);
   };
 
   const handleClearFile = () => {
     setSelectedFile(null);
-    setSingleResult(null);
-    setCompareResult(null);
+    clearAnalysisResults();
     setErrorBanner(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
@@ -237,8 +351,7 @@ export default function App() {
       fileInputRef.current.value = "";
     }
     setSelectedSample(sample);
-    setSingleResult(null);
-    setCompareResult(null);
+    clearAnalysisResults();
     executePrediction({ sample });
   };
 
@@ -248,8 +361,7 @@ export default function App() {
       return;
     }
     setActiveTab("detector");
-    setSingleResult(null);
-    setCompareResult(null);
+    clearAnalysisResults();
     setErrorBanner(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
 
@@ -289,8 +401,7 @@ export default function App() {
 
   const handleClearSample = () => {
     setSelectedSample(null);
-    setSingleResult(null);
-    setCompareResult(null);
+    clearAnalysisResults();
     setErrorBanner(null);
   };
 
@@ -675,7 +786,18 @@ export default function App() {
             </section>
 
             <section className="results-column" aria-label="Prediction Telemetry and XAI Viewer">
-              {compareResult ? (
+              {multiFaceResult ? (
+                <MultiFaceResultsPanel
+                  result={multiFaceResult}
+                  selectedFaceIndex={selectedFaceIndex}
+                  onSelectFace={setSelectedFaceIndex}
+                  xaiMode={activeXaiParam}
+                  xaiCached={Boolean(activeFaceXaiResult)}
+                  xaiLoading={faceXaiLoading}
+                  onInspectFaceXai={(face) => inspectFaceXai(face)}
+                  inspectModelLabel={compareAll ? "All 3 Models" : activeModelSpec.display_name}
+                />
+              ) : compareResult ? (
                 <CompareResultsGrid
                   compareResult={compareResult}
                   activeSample={selectedSample}
@@ -688,11 +810,30 @@ export default function App() {
               )}
 
               <XaiViewer
-                result={singleResult}
-                compareResult={compareResult}
+                result={
+                  multiFaceResult
+                    ? activeFaceXaiResult?.model === "all"
+                      ? null
+                      : activeFaceXaiResult
+                    : singleResult
+                }
+                compareResult={
+                  multiFaceResult
+                    ? activeFaceXaiResult?.model === "all"
+                      ? activeFaceXaiResult
+                      : null
+                    : compareResult
+                }
                 opacity={opacity}
                 onOpacityChange={setOpacity}
-                previewUrl={activePreviewUrl}
+                previewUrl={multiFaceResult ? null : activePreviewUrl}
+                emptyMessage={
+                  multiFaceResult && selectedFaceIndex != null
+                    ? activeXaiParam === "none"
+                      ? `XAI overlay is off. Switch XAI Mode above to Grad-CAM or SwinV2 Attention, then click "Inspect XAI for Face #${selectedFaceIndex}".`
+                      : `Click "Inspect XAI for Face #${selectedFaceIndex}" above to run on-demand spatial attribution for that face.`
+                    : null
+                }
               />
             </section>
           </div>
