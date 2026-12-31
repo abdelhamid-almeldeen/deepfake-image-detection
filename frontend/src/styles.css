@@ -1484,6 +1484,12 @@ code {
   color: var(--fake);
 }
 
+.verdict-uncertain {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
 .verdict-label {
   display: block;
   font-size: 0.66rem;
@@ -1597,6 +1603,67 @@ code {
 }
 
 /* Compare Results Plates */
+.ensemble-banner {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-xs);
+  padding: 18px 20px 16px;
+  margin-bottom: 18px;
+}
+
+.ensemble-banner-real {
+  border-left-color: var(--real);
+}
+
+.ensemble-banner-fake {
+  border-left-color: var(--fake);
+}
+
+.ensemble-banner-uncertain {
+  border-left-color: var(--warn);
+}
+
+.ensemble-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.ensemble-strategy-tag {
+  margin-left: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted-light);
+}
+
+.ensemble-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ensemble-verdict-row {
+  margin-bottom: 14px;
+}
+
+.ensemble-verdict-pill {
+  padding: 14px 12px;
+}
+
+.ensemble-rationale {
+  margin: 0;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
 .compare-summary-grid {
   margin-bottom: 18px;
 }

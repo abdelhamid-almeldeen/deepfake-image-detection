@@ -1,4 +1,5 @@
 import ActiveSampleStrip from "./ActiveSampleStrip.jsx";
+import EnsembleVerdictBanner from "./EnsembleVerdictBanner.jsx";
 import FaceCropBadge from "./FaceCropBadge.jsx";
 import ProbabilityBars from "./ProbabilityBars.jsx";
 import { XAI_LABEL_MAP, formatMb, formatMs, formatPct, modelDisplayName } from "../utils/format.js";
@@ -20,6 +21,10 @@ export default function CompareResultsGrid({ compareResult, activeSample }) {
 
       <ActiveSampleStrip activeSample={activeSample} prefix="Curated Sample" />
       <FaceCropBadge result={compareResult} />
+      <EnsembleVerdictBanner
+        ensemble={compareResult.ensemble}
+        activeSample={activeSample}
+      />
 
       <div className="metrics-grid compare-summary-grid">
         <div className="metric-card">
