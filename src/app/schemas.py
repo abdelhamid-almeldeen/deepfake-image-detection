@@ -11,6 +11,9 @@ from src.app.face_crop import FaceCropStatus
 ModelShortName = Literal["efficientnetv2_m", "convnext_small", "swinv2_small"]
 XAIMethod = Literal["none", "gradcam", "swin_attention"]
 PredictedClass = Literal["real", "fake"]
+EnsembleVerdict = Literal["real", "fake", "uncertain"]
+EnsembleAgreement = Literal["unanimous", "split", "single_model"]
+UncertaintyReason = Literal["ambiguous_probability", "model_disagreement"]
 
 
 class ModelStatusSchema(BaseModel):
@@ -74,6 +77,22 @@ class UnavailableModelSchema(BaseModel):
     reason: str
 
 
+class EnsembleVerdictSchema(BaseModel):
+    """Unified cross-backbone verdict aggregated from one or more per-model predictions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: EnsembleVerdict
+    probabilities: dict[PredictedClass, float]
+    confidence: float = Field(ge=0.0, le=1.0)
+    strategy: Literal["mean_probability"] = "mean_probability"
+    models_evaluated: int = Field(ge=1)
+    votes: dict[PredictedClass, int]
+    agreement: EnsembleAgreement
+    uncertainty_reason: UncertaintyReason | None = None
+    rationale: str
+
+
 class ComparePredictResponse(BaseModel):
     """Response payload for sequential 3-model ``POST /api/predict`` (``model='all'``)."""
 
@@ -84,6 +103,7 @@ class ComparePredictResponse(BaseModel):
     sample_id: str | None = None
     xai_method: Literal["none", "gradcam"]
     device: str
+    ensemble: EnsembleVerdictSchema
     results: list[PredictResponse]
     unavailable_models: list[UnavailableModelSchema]
     total_inference_latency_ms: float = Field(ge=0.0)

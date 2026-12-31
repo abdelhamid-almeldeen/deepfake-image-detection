@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import torch
 import torch.nn as nn
 
+from src.app.ensemble import compute_ensemble_verdict
 from src.app.face_crop import FaceCropResult, FaceCropper
 from src.app.schemas import (
     ComparePredictResponse,
@@ -589,6 +590,7 @@ class InferenceService:
                     sample_id=sample_id,
                     xai_method=normalized_xai,  # type: ignore[arg-type]
                     device=str(self.device),
+                    ensemble=compute_ensemble_verdict(results),
                     results=results,
                     unavailable_models=unavailable,
                     total_inference_latency_ms=total_inf,
