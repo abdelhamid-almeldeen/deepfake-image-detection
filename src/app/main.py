@@ -14,10 +14,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 import torch
 
+from src.app.face_crop import DEFAULT_MIN_FACE_SIZE_PX
 from src.app.inference_service import (
     InferenceService,
     ServiceError,
     decode_uploaded_image,
+    parse_crop_box,
 )
 from src.app.reports import load_reports_summary, resolve_report_plot_path
 from src.app.samples import load_samples_catalog, resolve_sample_image_path
@@ -25,6 +27,7 @@ from src.app.schemas import (
     ComparePredictResponse,
     ErrorResponse,
     HealthResponse,
+    MultiFacePredictResponse,
     PredictResponse,
     ReportsResponse,
     SamplesResponse,
@@ -181,15 +184,10 @@ def create_app(
         plot_path = resolve_report_plot_path(resolved_reports, filename)
         return FileResponse(plot_path, media_type="image/png")
 
-    @application.post("/api/predict", response_model=PredictResponse | ComparePredictResponse)
-    async def post_predict(
-        file: UploadFile | None = File(None),
-        sample_id: str | None = Form(None),
-        model: str = Form(...),
-        xai: str = Form("none"),
-        alpha: float = Form(0.45),
-        auto_face_crop: bool = Form(True),
-    ) -> PredictResponse | ComparePredictResponse:
+    async def _load_source_bytes(
+        file: UploadFile | None,
+        sample_id: str | None,
+    ) -> tuple[bytes, str, str | None]:
         normalized_sample_id = (
             sample_id.strip() if sample_id is not None and sample_id.strip() else None
         )
@@ -209,30 +207,62 @@ def create_app(
 
             if file is not None:
                 raw_bytes = await _read_upload_bounded(file, max_upload_bytes)
-                source_kind = "upload"
-            else:
-                assert normalized_sample_id is not None
-                sample_path = resolve_sample_image_path(
-                    resolved_samples,
-                    normalized_sample_id,
-                )
-                raw_bytes = sample_path.read_bytes()
-                source_kind = "sample"
+                return raw_bytes, "upload", None
+            assert normalized_sample_id is not None
+            sample_path = resolve_sample_image_path(
+                resolved_samples,
+                normalized_sample_id,
+            )
+            return sample_path.read_bytes(), "sample", normalized_sample_id
         finally:
             if file is not None:
                 await file.close()
 
+    @application.post("/api/predict", response_model=PredictResponse | ComparePredictResponse)
+    async def post_predict(
+        file: UploadFile | None = File(None),
+        sample_id: str | None = Form(None),
+        model: str = Form(...),
+        xai: str = Form("none"),
+        alpha: float = Form(0.45),
+        auto_face_crop: bool = Form(True),
+        crop_box: str | None = Form(None),
+    ) -> PredictResponse | ComparePredictResponse:
+        normalized_crop_box = (
+            crop_box.strip() if crop_box is not None and crop_box.strip() else None
+        )
+        raw_bytes, source_kind, normalized_sample_id = await _load_source_bytes(
+            file,
+            sample_id,
+        )
+        if normalized_crop_box is not None and normalized_sample_id is not None:
+            raise ServiceError(
+                status_code=422,
+                error="invalid_crop_box",
+                message="crop_box cannot be combined with sample_id; curated samples are always uncropped.",
+            )
+
         image = decode_uploaded_image(raw_bytes, max_image_pixels=max_image_pixels)
         try:
+            parsed_crop_box = (
+                parse_crop_box(
+                    normalized_crop_box,
+                    image_width=image.width,
+                    image_height=image.height,
+                )
+                if normalized_crop_box is not None
+                else None
+            )
             if model.strip().lower() == "all":
                 return await run_in_threadpool(
                     service.predict_all,
                     image=image,
                     xai=xai,
                     alpha=alpha,
-                    source=source_kind,
+                    source=source_kind,  # type: ignore[arg-type]
                     sample_id=normalized_sample_id,
                     auto_face_crop=auto_face_crop,
+                    crop_box=parsed_crop_box,
                 )
             return await run_in_threadpool(
                 service.predict,
@@ -240,8 +270,35 @@ def create_app(
                 model_id=model,
                 xai=xai,
                 alpha=alpha,
-                source=source_kind,
+                source=source_kind,  # type: ignore[arg-type]
                 auto_face_crop=auto_face_crop,
+                crop_box=parsed_crop_box,
+            )
+        finally:
+            image.close()
+
+    @application.post("/api/predict/faces", response_model=MultiFacePredictResponse)
+    async def post_predict_faces(
+        file: UploadFile | None = File(None),
+        sample_id: str | None = Form(None),
+        model: str = Form("all"),
+        auto_face_crop: bool = Form(True),
+        min_face_size_px: int = Form(DEFAULT_MIN_FACE_SIZE_PX),
+    ) -> MultiFacePredictResponse:
+        raw_bytes, source_kind, normalized_sample_id = await _load_source_bytes(
+            file,
+            sample_id,
+        )
+        image = decode_uploaded_image(raw_bytes, max_image_pixels=max_image_pixels)
+        try:
+            return await run_in_threadpool(
+                service.predict_faces,
+                image=image,
+                model_id=model,
+                source=source_kind,  # type: ignore[arg-type]
+                sample_id=normalized_sample_id,
+                auto_face_crop=auto_face_crop,
+                min_face_size_px=min_face_size_px,
             )
         finally:
             image.close()

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import math
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Literal
@@ -14,12 +16,14 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import torch
 import torch.nn as nn
 
-from src.app.ensemble import compute_ensemble_verdict
-from src.app.face_crop import FaceCropResult, FaceCropper
+from src.app.ensemble import aggregate_multi_face_verdict, compute_ensemble_verdict
+from src.app.face_crop import DEFAULT_MIN_FACE_SIZE_PX, FaceCropResult, FaceCropper
 from src.app.schemas import (
     ComparePredictResponse,
+    FaceAnalysisSchema,
     HealthResponse,
     ModelStatusSchema,
+    MultiFacePredictResponse,
     PredictResponse,
     UnavailableModelSchema,
 )
@@ -47,6 +51,66 @@ MODEL_DISPLAY_NAMES: dict[str, str] = {
     "swinv2_small": "SwinV2-Small",
 }
 VALID_XAI_METHODS = ("none", "gradcam", "swin_attention")
+PREVIEW_MAX_SIDE_PX = 1280
+_INT_PATTERN = re.compile(r"^-?\d+$")
+
+
+def parse_crop_box(
+    crop_box: str,
+    *,
+    image_width: int,
+    image_height: int,
+) -> tuple[int, int, int, int]:
+    """Parse and bounds-check an explicit ``x1,y1,x2,y2`` integer crop box."""
+
+    parts = [part.strip() for part in str(crop_box).split(",")]
+    if len(parts) != 4 or any(not _INT_PATTERN.match(part) for part in parts):
+        raise ServiceError(
+            status_code=422,
+            error="invalid_crop_box",
+            message=(
+                f"crop_box must be four comma-separated integers 'x1,y1,x2,y2'; "
+                f"got {crop_box!r}."
+            ),
+        )
+    x1, y1, x2, y2 = (int(part) for part in parts)
+    if not (0 <= x1 < x2 <= image_width and 0 <= y1 < y2 <= image_height):
+        raise ServiceError(
+            status_code=422,
+            error="invalid_crop_box",
+            message=(
+                f"crop_box ({x1},{y1},{x2},{y2}) is out of bounds for oriented image "
+                f"dimensions {image_width}x{image_height}."
+            ),
+        )
+    return (x1, y1, x2, y2)
+
+
+def _encode_oriented_preview_jpeg_base64(
+    image: Image.Image,
+    *,
+    max_side: int = PREVIEW_MAX_SIDE_PX,
+    quality: int = 85,
+) -> str:
+    """Encode a JPEG preview downscaled to max_side while preserving aspect ratio."""
+
+    img_w, img_h = image.size
+    longest = max(img_w, img_h)
+    preview = image
+    try:
+        if max_side > 0 and longest > max_side:
+            scale = max_side / float(longest)
+            new_w = max(1, int(round(img_w * scale)))
+            new_h = max(1, int(round(img_h * scale)))
+            preview = image.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        elif preview.mode != "RGB":
+            preview = preview.convert("RGB")
+        buf = io.BytesIO()
+        preview.save(buf, format="JPEG", quality=quality)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    finally:
+        if preview is not image:
+            preview.close()
 
 
 class ServiceError(Exception):
@@ -358,6 +422,7 @@ class InferenceService:
         *,
         source: Literal["upload", "sample"],
         auto_face_crop: bool,
+        crop_box: tuple[int, int, int, int] | None = None,
     ) -> FaceCropResult:
         if source == "sample":
             return FaceCropResult(
@@ -366,7 +431,67 @@ class InferenceService:
                 status="sample_bypassed",
                 box=None,
             )
+        if crop_box is not None:
+            return FaceCropResult(
+                image=image.crop(crop_box),
+                applied=True,
+                status="cropped",
+                box=list(crop_box),
+            )
         return self.face_cropper.crop(image, enabled=bool(auto_face_crop))
+
+    def _infer_forward_only_locked(
+        self,
+        *,
+        model: nn.Module,
+        spec: factory.ModelSpec,
+        image: Image.Image,
+        crop_result: FaceCropResult,
+    ) -> PredictResponse:
+        prepared: torch.Tensor | None = None
+        logits: torch.Tensor | None = None
+        with track_peak_ram() as mem:
+            try:
+                t0 = time.perf_counter()
+                prepared = prepare_input_tensor(model, image, device=self.device)
+                with torch.no_grad():
+                    logits = model(prepared)
+                    mem.sample()
+                    predicted_class, probabilities = build_prediction_summary(logits)
+                inference_latency_ms = float((time.perf_counter() - t0) * 1000.0)
+            finally:
+                del prepared, logits
+        predicted_label = factory.CLASS_NAMES[predicted_class]
+        confidence = max(probabilities["real"], probabilities["fake"])
+        return PredictResponse(
+            model=spec.short_name,  # type: ignore[arg-type]
+            model_name=spec.model_name,
+            predicted_class=predicted_label,  # type: ignore[arg-type]
+            probabilities=probabilities,  # type: ignore[arg-type]
+            confidence=confidence,
+            xai_method="none",
+            inference_latency_ms=round(inference_latency_ms, 3),
+            xai_latency_ms=0.0,
+            peak_ram_mb=round(mem.peak_rss_mb, 2),
+            device=str(self.device),
+            face_crop_applied=crop_result.applied,
+            face_crop_status=crop_result.status,
+            face_crop_box=crop_result.box,
+        )
+
+    def _resolve_target_specs(self, model_id: str) -> tuple[str, list[factory.ModelSpec]]:
+        normalized = str(model_id).strip().lower()
+        if normalized == "all":
+            return "all", list(factory.MODEL_SPECS.values())
+        try:
+            spec = factory.lookup_spec(normalized)
+        except ValueError as exc:
+            raise ServiceError(
+                status_code=422,
+                error="invalid_model",
+                message=str(exc),
+            ) from exc
+        return spec.short_name, [spec]
 
     def _predict_locked(
         self,
@@ -462,6 +587,7 @@ class InferenceService:
         alpha: float = 0.45,
         source: Literal["upload", "sample"] = "upload",
         auto_face_crop: bool = True,
+        crop_box: tuple[int, int, int, int] | None = None,
     ) -> PredictResponse:
         """Run thread-safe single-model inference and optional on-demand XAI."""
 
@@ -471,6 +597,7 @@ class InferenceService:
                 image,
                 source=source,
                 auto_face_crop=auto_face_crop,
+                crop_box=crop_box,
             )
             try:
                 return self._predict_locked(
@@ -493,6 +620,7 @@ class InferenceService:
         source: Literal["upload", "sample"] = "upload",
         sample_id: str | None = None,
         auto_face_crop: bool = True,
+        crop_box: tuple[int, int, int, int] | None = None,
     ) -> ComparePredictResponse:
         """Run sequential 3-model inference + optional Grad-CAM under strict Single-Model Cache."""
 
@@ -524,6 +652,7 @@ class InferenceService:
                 image,
                 source=source,
                 auto_face_crop=auto_face_crop,
+                crop_box=crop_box,
             )
 
             try:
@@ -603,3 +732,204 @@ class InferenceService:
             finally:
                 if crop_result.image is not image:
                     crop_result.image.close()
+
+    def predict_faces(
+        self,
+        *,
+        image: Image.Image,
+        model_id: str = "all",
+        source: Literal["upload", "sample"] = "upload",
+        sample_id: str | None = None,
+        auto_face_crop: bool = True,
+        min_face_size_px: int = DEFAULT_MIN_FACE_SIZE_PX,
+    ) -> MultiFacePredictResponse:
+        """Run Model-Outer, Faces-Inner forward-only inference across all valid detected faces."""
+
+        normalized_model, target_specs = self._resolve_target_specs(model_id)
+        if isinstance(min_face_size_px, bool) or int(min_face_size_px) < 1:
+            raise ServiceError(
+                status_code=422,
+                error="invalid_min_face_size",
+                message=(
+                    f"min_face_size_px must be an integer >= 1; got {min_face_size_px!r}."
+                ),
+            )
+        min_size = int(min_face_size_px)
+        img_w, img_h = image.size
+
+        with self._lock:
+            if source == "sample":
+                return MultiFacePredictResponse(
+                    model=normalized_model,  # type: ignore[arg-type]
+                    source="sample",
+                    sample_id=sample_id,
+                    device=str(self.device),
+                    image_width=img_w,
+                    image_height=img_h,
+                    oriented_preview_base64=None,
+                    face_detection_status="sample_bypassed",
+                    min_face_size_px=min_size,
+                    faces_detected_total=0,
+                    faces_evaluated=0,
+                    skipped_tiny_faces=0,
+                    overall_verdict=None,
+                    faces=[],
+                    unavailable_models=[],
+                    total_inference_latency_ms=0.0,
+                    overall_peak_ram_mb=round(get_process_rss_mb(), 2),
+                )
+
+            preview_b64 = _encode_oriented_preview_jpeg_base64(image)
+            detection = self.face_cropper.detect_faces(
+                image,
+                enabled=bool(auto_face_crop),
+                min_face_size_px=min_size,
+            )
+            try:
+                faces_detected_total = len(detection.faces) + detection.skipped_tiny_faces
+                if not detection.faces:
+                    return MultiFacePredictResponse(
+                        model=normalized_model,  # type: ignore[arg-type]
+                        source=source,
+                        sample_id=sample_id,
+                        device=str(self.device),
+                        image_width=detection.image_width,
+                        image_height=detection.image_height,
+                        oriented_preview_base64=preview_b64,
+                        face_detection_status=detection.status,
+                        min_face_size_px=min_size,
+                        faces_detected_total=faces_detected_total,
+                        faces_evaluated=0,
+                        skipped_tiny_faces=detection.skipped_tiny_faces,
+                        overall_verdict=None,
+                        faces=[],
+                        unavailable_models=[],
+                        total_inference_latency_ms=0.0,
+                        overall_peak_ram_mb=round(get_process_rss_mb(), 2),
+                    )
+
+                if not any(
+                    self.checkpoint_path(spec.short_name).is_file() for spec in target_specs
+                ):
+                    raise ServiceError(
+                        status_code=503,
+                        error="checkpoint_unavailable",
+                        message=(
+                            f"No inference checkpoints (*_inference.pt) were found in "
+                            f"{self.checkpoints_dir} for model={normalized_model!r}."
+                        ),
+                    )
+
+                per_face_results: dict[int, list[PredictResponse]] = {
+                    face.face_index: [] for face in detection.faces
+                }
+                unavailable: list[UnavailableModelSchema] = []
+                total_inf_ms = 0.0
+                max_face_ram_mb = 0.0
+                models_succeeded = 0
+                is_already_cropped = detection.status == "skipped_already_cropped"
+
+                with track_peak_ram() as overall_mem:
+                    for spec in target_specs:
+                        self._evict_locked()
+                        ckpt_path = self.checkpoint_path(spec.short_name)
+                        if not ckpt_path.is_file():
+                            unavailable.append(
+                                UnavailableModelSchema(
+                                    model=spec.short_name,  # type: ignore[arg-type]
+                                    display_name=MODEL_DISPLAY_NAMES[spec.short_name],
+                                    model_name=spec.model_name,
+                                    reason=(
+                                        f"Inference checkpoint {ckpt_path.name} not found in "
+                                        f"{self.checkpoints_dir}."
+                                    ),
+                                )
+                            )
+                            continue
+
+                        model: nn.Module | None = None
+                        try:
+                            model = self._get_or_load_model_locked(spec)
+                            for face in detection.faces:
+                                crop_result = FaceCropResult(
+                                    image=face.image,
+                                    applied=not is_already_cropped,
+                                    status=(
+                                        "skipped_already_cropped"
+                                        if is_already_cropped
+                                        else "cropped"
+                                    ),
+                                    box=face.box,
+                                )
+                                item = self._infer_forward_only_locked(
+                                    model=model,
+                                    spec=spec,
+                                    image=face.image,
+                                    crop_result=crop_result,
+                                )
+                                per_face_results[face.face_index].append(item)
+                                total_inf_ms += item.inference_latency_ms
+                                max_face_ram_mb = max(max_face_ram_mb, item.peak_ram_mb)
+                                overall_mem.sample()
+                            models_succeeded += 1
+                        except ServiceError as exc:
+                            if exc.error in ("checkpoint_unavailable", "checkpoint_load_failed"):
+                                unavailable.append(
+                                    UnavailableModelSchema(
+                                        model=spec.short_name,  # type: ignore[arg-type]
+                                        display_name=MODEL_DISPLAY_NAMES[spec.short_name],
+                                        model_name=spec.model_name,
+                                        reason=exc.message,
+                                    )
+                                )
+                            else:
+                                raise
+                        finally:
+                            model = None
+                            self._evict_locked()
+                            overall_mem.sample()
+
+                if models_succeeded == 0:
+                    raise ServiceError(
+                        status_code=503,
+                        error="checkpoint_unavailable",
+                        message="All candidate inference checkpoints failed to load.",
+                        detail=[entry.model_dump() for entry in unavailable],
+                    )
+
+                face_analyses = [
+                    FaceAnalysisSchema(
+                        face_index=face.face_index,
+                        box=face.box,
+                        raw_box=face.raw_box,
+                        detection_score=face.score,
+                        results=per_face_results[face.face_index],
+                        ensemble=compute_ensemble_verdict(per_face_results[face.face_index]),
+                    )
+                    for face in detection.faces
+                ]
+                overall_verdict = aggregate_multi_face_verdict(face_analyses)
+                peak_ram = round(max(max_face_ram_mb, overall_mem.peak_rss_mb), 2)
+
+                return MultiFacePredictResponse(
+                    model=normalized_model,  # type: ignore[arg-type]
+                    source=source,
+                    sample_id=sample_id,
+                    device=str(self.device),
+                    image_width=detection.image_width,
+                    image_height=detection.image_height,
+                    oriented_preview_base64=preview_b64,
+                    face_detection_status=detection.status,
+                    min_face_size_px=min_size,
+                    faces_detected_total=faces_detected_total,
+                    faces_evaluated=len(face_analyses),
+                    skipped_tiny_faces=detection.skipped_tiny_faces,
+                    overall_verdict=overall_verdict,
+                    faces=face_analyses,
+                    unavailable_models=unavailable,
+                    total_inference_latency_ms=round(total_inf_ms, 3),
+                    overall_peak_ram_mb=peak_ram,
+                )
+            finally:
+                for face in detection.faces:
+                    face.image.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 import threading
@@ -12,8 +13,18 @@ import cv2
 import numpy as np
 from PIL import Image
 
+DEFAULT_MIN_FACE_SIZE_PX = 48
+
 FaceCropStatus = Literal[
     "cropped",
+    "skipped_already_cropped",
+    "no_face_detected",
+    "disabled",
+    "sample_bypassed",
+]
+MultiFaceStatus = Literal[
+    "multi_face",
+    "single_face",
     "skipped_already_cropped",
     "no_face_detected",
     "disabled",
@@ -34,6 +45,29 @@ class FaceCropResult:
     applied: bool
     status: FaceCropStatus
     box: list[int] | None = None
+
+
+@dataclass(slots=True)
+class DetectedFace:
+    """Single valid face crop and its oriented-image coordinates."""
+
+    face_index: int
+    box: list[int]
+    raw_box: list[int]
+    score: float
+    image: Image.Image
+
+
+@dataclass(slots=True)
+class MultiFaceDetectionResult:
+    """Outcome of multi-face YuNet detection with tiny-face filtering."""
+
+    faces: list[DetectedFace]
+    skipped_tiny_faces: int
+    skipped_tiny_boxes: list[list[int]]
+    image_width: int
+    image_height: int
+    status: MultiFaceStatus
 
 
 class FaceCropper:
@@ -89,7 +123,10 @@ class FaceCropper:
             self._detector = None
         return self._detector
 
-    def _detect_primary_face(self, image: Image.Image) -> tuple[float, float, float, float] | None:
+    def _detect_all_raw_faces(
+        self,
+        image: Image.Image,
+    ) -> list[tuple[float, float, float, float, float]]:
         rgb_image = image if image.mode == "RGB" else image.convert("RGB")
         try:
             rgb_arr = np.asarray(rgb_image, dtype=np.uint8)
@@ -100,7 +137,7 @@ class FaceCropper:
         bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
         img_h, img_w = bgr.shape[:2]
         if img_w <= 0 or img_h <= 0:
-            return None
+            return []
 
         scale = 1.0
         longest = max(img_w, img_h)
@@ -116,18 +153,17 @@ class FaceCropper:
         with self._lock:
             detector = self._get_detector_locked()
             if detector is None:
-                return None
+                return []
             try:
                 detector.setInputSize((det_w, det_h))
                 _retval, faces = detector.detect(det_input)
             except Exception:
-                return None
+                return []
 
         if faces is None or len(faces) == 0:
-            return None
+            return []
 
-        best_box: tuple[float, float, float, float] | None = None
-        best_area = 0.0
+        detections: list[tuple[float, float, float, float, float]] = []
         for row in faces:
             if len(row) < 15:
                 continue
@@ -147,11 +183,69 @@ class FaceCropper:
                 continue
             if fw <= 0.0 or fh <= 0.0:
                 continue
-            area = fw * fh
-            if area > best_area:
-                best_area = area
-                best_box = (fx, fy, fw, fh)
-        return best_box
+            detections.append((fx, fy, fw, fh, min(1.0, max(0.0, score))))
+        return detections
+
+    def _detect_primary_face(self, image: Image.Image) -> tuple[float, float, float, float] | None:
+        detections = self._detect_all_raw_faces(image)
+        if not detections:
+            return None
+        fx, fy, fw, fh, _score = max(detections, key=lambda det: det[2] * det[3])
+        return (fx, fy, fw, fh)
+
+    @staticmethod
+    def _clamp_raw_box(
+        fx: float,
+        fy: float,
+        fw: float,
+        fh: float,
+        img_w: int,
+        img_h: int,
+    ) -> list[int]:
+        x1 = max(0, min(int(math.floor(fx)), img_w - 1))
+        y1 = max(0, min(int(math.floor(fy)), img_h - 1))
+        x2 = max(x1 + 1, min(int(math.ceil(fx + fw)), img_w))
+        y2 = max(y1 + 1, min(int(math.ceil(fy + fh)), img_h))
+        return [x1, y1, x2, y2]
+
+    def _compute_square_crop_box(
+        self,
+        fx: float,
+        fy: float,
+        fw: float,
+        fh: float,
+        img_w: int,
+        img_h: int,
+    ) -> tuple[int, int, int, int]:
+        base_side = max(fw, fh)
+        side = int(round(base_side * (1.0 + 2.0 * self.padding_ratio)))
+        side = max(1, min(side, img_w, img_h))
+
+        cx = fx + fw * 0.5
+        cy = fy + fh * 0.5
+        x1 = max(0, min(int(round(cx - side * 0.5)), img_w - side))
+        y1 = max(0, min(int(round(cy - side * 0.5)), img_h - side))
+        return (x1, y1, x1 + side, y1 + side)
+
+    def _is_already_cropped(
+        self,
+        fw: float,
+        fh: float,
+        crop_box: tuple[int, int, int, int],
+        img_w: int,
+        img_h: int,
+    ) -> bool:
+        img_area = float(img_w * img_h)
+        face_area_ratio = (fw * fh) / img_area
+        aspect_ratio = max(img_w / float(img_h), img_h / float(img_w))
+        if (
+            face_area_ratio >= self.already_cropped_area_ratio
+            and aspect_ratio <= self.max_square_aspect_ratio
+        ):
+            return True
+        x1, y1, x2, y2 = crop_box
+        crop_area_ratio = ((x2 - x1) * (y2 - y1)) / img_area
+        return crop_area_ratio >= 0.98
 
     def crop(self, image: Image.Image, *, enabled: bool = True) -> FaceCropResult:
         """Detect the primary face and return a padded square crop, or fall back safely."""
@@ -168,13 +262,8 @@ class FaceCropper:
             return FaceCropResult(image=image, applied=False, status="no_face_detected", box=None)
 
         fx, fy, fw, fh = box
-        img_area = float(img_w * img_h)
-        face_area_ratio = (fw * fh) / img_area
-        aspect_ratio = max(img_w / float(img_h), img_h / float(img_w))
-        if (
-            face_area_ratio >= self.already_cropped_area_ratio
-            and aspect_ratio <= self.max_square_aspect_ratio
-        ):
+        crop_box = self._compute_square_crop_box(fx, fy, fw, fh, img_w, img_h)
+        if self._is_already_cropped(fw, fh, crop_box, img_w, img_h):
             return FaceCropResult(
                 image=image,
                 applied=False,
@@ -182,30 +271,125 @@ class FaceCropper:
                 box=None,
             )
 
-        base_side = max(fw, fh)
-        side = int(round(base_side * (1.0 + 2.0 * self.padding_ratio)))
-        side = max(1, min(side, img_w, img_h))
-
-        cx = fx + fw * 0.5
-        cy = fy + fh * 0.5
-        x1 = max(0, min(int(round(cx - side * 0.5)), img_w - side))
-        y1 = max(0, min(int(round(cy - side * 0.5)), img_h - side))
-        x2 = x1 + side
-        y2 = y1 + side
-
-        crop_area_ratio = ((x2 - x1) * (y2 - y1)) / img_area
-        if crop_area_ratio >= 0.98:
-            return FaceCropResult(
-                image=image,
-                applied=False,
-                status="skipped_already_cropped",
-                box=None,
-            )
-
-        cropped = image.crop((x1, y1, x2, y2))
+        cropped = image.crop(crop_box)
         return FaceCropResult(
             image=cropped,
             applied=True,
             status="cropped",
-            box=[x1, y1, x2, y2],
+            box=list(crop_box),
+        )
+
+    def detect_faces(
+        self,
+        image: Image.Image,
+        *,
+        enabled: bool = True,
+        min_face_size_px: int = DEFAULT_MIN_FACE_SIZE_PX,
+    ) -> MultiFaceDetectionResult:
+        """Detect all valid faces left-to-right, skipping faces smaller than min_face_size_px."""
+
+        if isinstance(min_face_size_px, bool) or int(min_face_size_px) < 1:
+            raise ValueError(f"min_face_size_px must be an integer >= 1; got {min_face_size_px!r}.")
+        min_size = int(min_face_size_px)
+        img_w, img_h = image.size
+
+        if not enabled:
+            return MultiFaceDetectionResult(
+                faces=[],
+                skipped_tiny_faces=0,
+                skipped_tiny_boxes=[],
+                image_width=img_w,
+                image_height=img_h,
+                status="disabled",
+            )
+
+        if img_w <= 0 or img_h <= 0:
+            return MultiFaceDetectionResult(
+                faces=[],
+                skipped_tiny_faces=0,
+                skipped_tiny_boxes=[],
+                image_width=img_w,
+                image_height=img_h,
+                status="no_face_detected",
+            )
+
+        detections = self._detect_all_raw_faces(image)
+        valid: list[tuple[list[int], tuple[float, float, float, float, float]]] = []
+        skipped_tiny_boxes: list[list[int]] = []
+        for det in detections:
+            fx, fy, fw, fh, _score = det
+            raw_box = self._clamp_raw_box(fx, fy, fw, fh, img_w, img_h)
+            if min(fw, fh) < min_size:
+                skipped_tiny_boxes.append(raw_box)
+                continue
+            valid.append((raw_box, det))
+
+        if not valid:
+            return MultiFaceDetectionResult(
+                faces=[],
+                skipped_tiny_faces=len(skipped_tiny_boxes),
+                skipped_tiny_boxes=skipped_tiny_boxes,
+                image_width=img_w,
+                image_height=img_h,
+                status="no_face_detected",
+            )
+
+        valid.sort(key=lambda entry: (entry[0][0], entry[0][1], entry[0][2], entry[0][3]))
+
+        if len(valid) == 1:
+            raw_box, (fx, fy, fw, fh, score) = valid[0]
+            crop_box = self._compute_square_crop_box(fx, fy, fw, fh, img_w, img_h)
+            if self._is_already_cropped(fw, fh, crop_box, img_w, img_h):
+                return MultiFaceDetectionResult(
+                    faces=[
+                        DetectedFace(
+                            face_index=1,
+                            box=[0, 0, img_w, img_h],
+                            raw_box=raw_box,
+                            score=score,
+                            image=image.copy(),
+                        )
+                    ],
+                    skipped_tiny_faces=len(skipped_tiny_boxes),
+                    skipped_tiny_boxes=skipped_tiny_boxes,
+                    image_width=img_w,
+                    image_height=img_h,
+                    status="skipped_already_cropped",
+                )
+            return MultiFaceDetectionResult(
+                faces=[
+                    DetectedFace(
+                        face_index=1,
+                        box=list(crop_box),
+                        raw_box=raw_box,
+                        score=score,
+                        image=image.crop(crop_box),
+                    )
+                ],
+                skipped_tiny_faces=len(skipped_tiny_boxes),
+                skipped_tiny_boxes=skipped_tiny_boxes,
+                image_width=img_w,
+                image_height=img_h,
+                status="single_face",
+            )
+
+        detected_faces: list[DetectedFace] = []
+        for idx, (raw_box, (fx, fy, fw, fh, score)) in enumerate(valid, start=1):
+            crop_box = self._compute_square_crop_box(fx, fy, fw, fh, img_w, img_h)
+            detected_faces.append(
+                DetectedFace(
+                    face_index=idx,
+                    box=list(crop_box),
+                    raw_box=raw_box,
+                    score=score,
+                    image=image.crop(crop_box),
+                )
+            )
+        return MultiFaceDetectionResult(
+            faces=detected_faces,
+            skipped_tiny_faces=len(skipped_tiny_boxes),
+            skipped_tiny_boxes=skipped_tiny_boxes,
+            image_width=img_w,
+            image_height=img_h,
+            status="multi_face",
         )

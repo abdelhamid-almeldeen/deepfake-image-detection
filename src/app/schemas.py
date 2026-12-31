@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from src.app.face_crop import FaceCropStatus
+from src.app.face_crop import FaceCropStatus, MultiFaceStatus
 
 ModelShortName = Literal["efficientnetv2_m", "convnext_small", "swinv2_small"]
 XAIMethod = Literal["none", "gradcam", "swin_attention"]
@@ -112,6 +112,55 @@ class ComparePredictResponse(BaseModel):
     face_crop_applied: bool = False
     face_crop_status: FaceCropStatus = "disabled"
     face_crop_box: list[int] | None = None
+
+
+class FaceAnalysisSchema(BaseModel):
+    """Per-face detection box, backbone predictions, and unified ensemble verdict."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    face_index: int = Field(ge=1)
+    box: list[int]
+    raw_box: list[int]
+    detection_score: float = Field(ge=0.0, le=1.0)
+    results: list[PredictResponse]
+    ensemble: EnsembleVerdictSchema
+
+
+class MultiFaceOverallVerdictSchema(BaseModel):
+    """Whole-image roll-up verdict aggregated across all evaluated faces."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: EnsembleVerdict
+    manipulated_face_indices: list[int]
+    uncertain_face_indices: list[int]
+    real_face_indices: list[int]
+    rationale: str
+
+
+class MultiFacePredictResponse(BaseModel):
+    """Response payload for ``POST /api/predict/faces``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: Literal["all"] | ModelShortName
+    source: Literal["upload", "sample"]
+    sample_id: str | None = None
+    device: str
+    image_width: int = Field(ge=0)
+    image_height: int = Field(ge=0)
+    oriented_preview_base64: str | None = None
+    face_detection_status: MultiFaceStatus
+    min_face_size_px: int = Field(ge=1)
+    faces_detected_total: int = Field(ge=0)
+    faces_evaluated: int = Field(ge=0)
+    skipped_tiny_faces: int = Field(ge=0)
+    overall_verdict: MultiFaceOverallVerdictSchema | None = None
+    faces: list[FaceAnalysisSchema]
+    unavailable_models: list[UnavailableModelSchema]
+    total_inference_latency_ms: float = Field(ge=0.0)
+    overall_peak_ram_mb: float = Field(ge=0.0)
 
 
 class SampleItemSchema(BaseModel):
