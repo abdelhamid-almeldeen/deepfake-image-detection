@@ -10,9 +10,12 @@ import pytest
 from PIL import Image, ImageDraw
 
 from src.app.face_crop import (
+    DEFAULT_MIN_FACE_SIZE_PX,
     DEFAULT_YUNET_MODEL_PATH,
+    DetectedFace,
     FaceCropResult,
     FaceCropper,
+    MultiFaceDetectionResult,
 )
 from src.app.inference_service import ServiceError, decode_uploaded_image
 
@@ -212,3 +215,118 @@ def test_face_cropper_treats_blank_env_override_as_unset(
     assert result.status == "cropped"
     result.image.close()
     portrait.close()
+
+
+def test_detect_faces_three_face_group_sorted_left_to_right() -> None:
+    assert DEFAULT_MIN_FACE_SIZE_PX == 48
+    cropper = FaceCropper()
+    group = Image.new("RGB", (1400, 600), (225, 222, 215))
+    # Draw right, left, middle out of order to verify deterministic x1-then-y1 sort.
+    _draw_synthetic_face(group, cx=1120, cy=310, size=180)
+    _draw_synthetic_face(group, cx=260, cy=290, size=160)
+    _draw_synthetic_face(group, cx=690, cy=300, size=150)
+
+    result = cropper.detect_faces(group)
+    try:
+        assert isinstance(result, MultiFaceDetectionResult)
+        assert result.status == "multi_face"
+        assert result.image_width == 1400
+        assert result.image_height == 600
+        assert result.skipped_tiny_faces == 0
+        assert result.skipped_tiny_boxes == []
+        assert len(result.faces) == 3
+        assert [f.face_index for f in result.faces] == [1, 2, 3]
+        raw_x1s = [f.raw_box[0] for f in result.faces]
+        assert raw_x1s == sorted(raw_x1s)
+        for face, expected_cx in zip(result.faces, (260, 690, 1120)):
+            assert isinstance(face, DetectedFace)
+            x1, y1, x2, y2 = face.box
+            assert 0 <= x1 < x2 <= 1400
+            assert 0 <= y1 < y2 <= 600
+            assert (x2 - x1) == (y2 - y1)
+            assert x1 < expected_cx < x2
+            assert 0.0 <= face.score <= 1.0
+            assert face.image.size == (x2 - x1, y2 - y1)
+    finally:
+        for face in result.faces:
+            face.image.close()
+        group.close()
+
+
+def test_detect_faces_skips_tiny_face_below_min_size_threshold() -> None:
+    cropper = FaceCropper()
+    scene = Image.new("RGB", (1100, 600), (225, 222, 215))
+    _draw_synthetic_face(scene, cx=320, cy=300, size=180)
+    _draw_synthetic_face(scene, cx=760, cy=300, size=160)
+    # Tiny distant face (<48px) must be skipped transparently.
+    _draw_synthetic_face(scene, cx=980, cy=140, size=32)
+
+    result = cropper.detect_faces(scene, min_face_size_px=48)
+    try:
+        assert result.status == "multi_face"
+        assert len(result.faces) == 2
+        assert result.skipped_tiny_faces == 1
+        assert len(result.skipped_tiny_boxes) == 1
+        tx1, ty1, tx2, ty2 = result.skipped_tiny_boxes[0]
+        assert 0 <= tx1 < tx2 <= 1100
+        assert 0 <= ty1 < ty2 <= 600
+        assert min(tx2 - tx1, ty2 - ty1) < 48
+        assert [f.face_index for f in result.faces] == [1, 2]
+        assert result.faces[0].box[0] < result.faces[1].box[0]
+    finally:
+        for face in result.faces:
+            face.image.close()
+        scene.close()
+
+
+def test_detect_faces_no_face_disabled_and_single_already_cropped_copy_safety() -> None:
+    cropper = FaceCropper()
+    rng = np.random.default_rng(19)
+    noise = Image.fromarray(rng.integers(0, 256, (360, 480, 3), dtype=np.uint8), mode="RGB")
+
+    res_none = cropper.detect_faces(noise)
+    assert res_none.status == "no_face_detected"
+    assert res_none.faces == []
+    assert res_none.skipped_tiny_faces == 0
+    assert res_none.image_width == 480
+    assert res_none.image_height == 360
+
+    res_disabled = cropper.detect_faces(noise, enabled=False)
+    assert res_disabled.status == "disabled"
+    assert res_disabled.faces == []
+    noise.close()
+
+    tight = Image.new("RGB", (256, 256), (225, 222, 215))
+    _draw_synthetic_face(tight, cx=128, cy=134, size=210)
+    res_tight = cropper.detect_faces(tight)
+    assert res_tight.status == "skipped_already_cropped"
+    assert len(res_tight.faces) == 1
+    face = res_tight.faces[0]
+    assert face.face_index == 1
+    assert face.box == [0, 0, 256, 256]
+    # Returned face image must be an independent copy so callers can close it safely.
+    assert face.image is not tight
+    face.image.close()
+    assert tight.getpixel((128, 134)) is not None
+    tight.close()
+
+
+def test_detect_faces_six_face_group_has_no_arbitrary_cap() -> None:
+    cropper = FaceCropper()
+    wide = Image.new("RGB", (1800, 600), (225, 222, 215))
+    centers = [150, 450, 750, 1050, 1350, 1650]
+    for cx in centers:
+        _draw_synthetic_face(wide, cx=cx, cy=300, size=140)
+
+    result = cropper.detect_faces(wide)
+    try:
+        assert result.status == "multi_face"
+        assert len(result.faces) == 6
+        assert [f.face_index for f in result.faces] == [1, 2, 3, 4, 5, 6]
+        assert result.skipped_tiny_faces == 0
+        raw_x1s = [f.raw_box[0] for f in result.faces]
+        assert raw_x1s == sorted(raw_x1s)
+    finally:
+        for face in result.faces:
+            face.image.close()
+        wide.close()
