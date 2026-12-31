@@ -270,6 +270,15 @@ def test_curated_sample_always_bypasses_auto_face_crop(
     assert compare_body["face_crop_applied"] is False
     assert compare_body["face_crop_status"] == "sample_bypassed"
     assert compare_body["face_crop_box"] is None
+    assert "ensemble" in compare_body
+    ensemble = compare_body["ensemble"]
+    assert ensemble["models_evaluated"] == 3
+    assert ensemble["strategy"] == "mean_probability"
+    assert ensemble["verdict"] in ("real", "fake", "uncertain")
+    assert ensemble["agreement"] in ("unanimous", "split")
+    assert ensemble["votes"]["real"] + ensemble["votes"]["fake"] == 3
+    assert ensemble["probabilities"]["real"] + ensemble["probabilities"]["fake"] == pytest.approx(1.0)
+    assert "ensemble" not in single_body
     for item in compare_body["results"]:
         assert item["face_crop_applied"] is False
         assert item["face_crop_status"] == "sample_bypassed"
@@ -344,6 +353,15 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert len(body["results"]) == 3
+    ensemble = body["ensemble"]
+    expected_fake = sum(item["probabilities"]["fake"] for item in body["results"]) / 3.0
+    assert ensemble["strategy"] == "mean_probability"
+    assert ensemble["models_evaluated"] == 3
+    assert ensemble["probabilities"]["fake"] == pytest.approx(expected_fake, abs=1e-9)
+    assert ensemble["probabilities"]["real"] == pytest.approx(1.0 - expected_fake, abs=1e-9)
+    assert ensemble["confidence"] == pytest.approx(max(expected_fake, 1.0 - expected_fake), abs=1e-9)
+    assert ensemble["votes"]["real"] + ensemble["votes"]["fake"] == 3
+    assert isinstance(ensemble["rationale"], str) and ensemble["rationale"].strip()
     assert body["face_crop_applied"] is True
     assert body["face_crop_status"] == "cropped"
     top_box = body["face_crop_box"]
@@ -398,3 +416,5 @@ def test_rebuilt_frontend_dist_serves_auto_face_crop_controls(
     assert js_resp.status_code == 200
     assert "Auto Face Crop" in js_resp.text
     assert "Face Auto-Cropped" in js_resp.text
+    assert "Unified Ensemble Verdict" in js_resp.text
+    assert "Needs Review (Uncertain)" in js_resp.text
