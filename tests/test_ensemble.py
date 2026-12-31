@@ -194,6 +194,16 @@ def test_partial_availability_single_model_and_two_model_tie() -> None:
     assert single_ambiguous.agreement == "single_model"
     assert single_ambiguous.verdict == "uncertain"
     assert single_ambiguous.uncertainty_reason == "ambiguous_probability"
+    assert "1 FAKE" in single_ambiguous.rationale
+    assert "1/1 backbone" in single_ambiguous.rationale
+    assert "50.0%" in single_ambiguous.rationale
+
+    single_ambiguous_real = compute_ensemble_verdict([_make_result("convnext_small", 0.45)])
+    assert single_ambiguous_real.verdict == "uncertain"
+    assert single_ambiguous_real.uncertainty_reason == "ambiguous_probability"
+    assert "1 REAL" in single_ambiguous_real.rationale
+    assert "1/1 backbone" in single_ambiguous_real.rationale
+    assert "45.0%" in single_ambiguous_real.rationale
 
     two_model_tie = compute_ensemble_verdict(
         [
@@ -209,3 +219,18 @@ def test_partial_availability_single_model_and_two_model_tie() -> None:
     assert two_model_tie.probabilities["fake"] == pytest.approx(0.50, abs=1e-9)
     assert two_model_tie.probabilities["real"] + two_model_tie.probabilities["fake"] == pytest.approx(1.0)
     assert "1 FAKE vs 1 REAL" in two_model_tie.rationale
+
+    two_model_decisive = compute_ensemble_verdict(
+        [
+            _make_result("efficientnetv2_m", 0.95),
+            _make_result("swinv2_small", 0.48),
+        ]
+    )
+    assert two_model_decisive.models_evaluated == 2
+    assert two_model_decisive.agreement == "split"
+    assert two_model_decisive.votes == {"real": 1, "fake": 1}
+    assert two_model_decisive.verdict == "fake"
+    assert two_model_decisive.uncertainty_reason is None
+    assert two_model_decisive.probabilities["fake"] == pytest.approx(0.715, abs=1e-9)
+    assert "1 FAKE vs 1 REAL" in two_model_decisive.rationale
+    assert "dissenting model's" in two_model_decisive.rationale

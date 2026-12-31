@@ -1,17 +1,17 @@
 import ProbabilityBars from "./ProbabilityBars.jsx";
 import { formatPct } from "../utils/format.js";
 
-function agreementLabel(ensemble) {
+function agreementBadge(ensemble) {
   const evaluated = Number(ensemble?.models_evaluated || 0);
   if (ensemble?.agreement === "single_model") {
-    return "Single Model";
+    return { label: "Single Model", tone: "badge-muted" };
   }
   if (ensemble?.agreement === "unanimous") {
-    return `Unanimous ${evaluated}/${evaluated}`;
+    return { label: `Unanimous ${evaluated}/${evaluated}`, tone: "badge-cache" };
   }
   const fakeVotes = Number(ensemble?.votes?.fake ?? 0);
   const realVotes = Number(ensemble?.votes?.real ?? 0);
-  return `Split ${fakeVotes}F / ${realVotes}R`;
+  return { label: `Split ${fakeVotes}F / ${realVotes}R`, tone: "badge-missing" };
 }
 
 function groundTruthBadge(ensemble, activeSample) {
@@ -35,12 +35,7 @@ export default function EnsembleVerdictBanner({ ensemble, activeSample }) {
       : verdict === "real"
       ? "verdict-real"
       : "verdict-uncertain";
-  const agreementTone =
-    ensemble.agreement === "split"
-      ? "badge-missing"
-      : ensemble.agreement === "unanimous"
-      ? "badge-cache"
-      : "badge-muted";
+  const agreement = agreementBadge(ensemble);
   const gtBadge = groundTruthBadge(ensemble, activeSample);
 
   return (
@@ -57,7 +52,7 @@ export default function EnsembleVerdictBanner({ ensemble, activeSample }) {
           </span>
         </div>
         <div className="ensemble-badges">
-          <span className={`badge ${agreementTone}`}>{agreementLabel(ensemble)}</span>
+          <span className={`badge ${agreement.tone}`}>{agreement.label}</span>
           {gtBadge && <span className={`badge ${gtBadge.tone}`}>{gtBadge.label}</span>}
         </div>
       </div>

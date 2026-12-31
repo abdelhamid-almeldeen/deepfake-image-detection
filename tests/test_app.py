@@ -388,7 +388,7 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
     portrait.close()
 
 
-def test_rebuilt_frontend_dist_serves_auto_face_crop_controls(
+def test_rebuilt_frontend_dist_serves_face_crop_and_ensemble_ui(
     app_checkpoints: Path,
 ) -> None:
     repo_root = Path(__file__).resolve().parents[1]

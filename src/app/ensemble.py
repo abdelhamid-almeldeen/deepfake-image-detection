@@ -26,12 +26,16 @@ def _build_rationale(
 ) -> str:
     pct = f"{fake_prob * 100:.1f}%"
     if agreement == "single_model":
+        voted_label = f"1 {'FAKE' if count_fake == 1 else 'REAL'}"
         if uncertainty_reason == "ambiguous_probability":
             return (
-                f"Uncertain: single model in ambiguous probability band "
-                f"(1/1 backbone; mean P(fake) = {pct}) — inspect XAI map."
+                f"Uncertain: single model ({voted_label}, 1/1 backbone) in ambiguous "
+                f"probability band (mean P(fake) = {pct}) — inspect XAI map."
             )
-        return f"Single model {verdict.upper()} (1/1 backbone evaluated; mean P(fake) = {pct})."
+        return (
+            f"Single model {verdict.upper()} ({voted_label}, 1/1 backbone evaluated; "
+            f"mean P(fake) = {pct})."
+        )
 
     if agreement == "unanimous":
         majority_label = "FAKE" if count_fake == models_evaluated else "REAL"
@@ -58,7 +62,7 @@ def _build_rationale(
         )
     return (
         f"Split {verdict.upper()} ({tally}; mean P(fake) = {pct}) — "
-        f"inspect minority model's XAI map."
+        f"inspect dissenting model's XAI map."
     )
 
 
