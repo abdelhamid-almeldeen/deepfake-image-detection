@@ -388,7 +388,7 @@ def test_predict_all_crops_once_preserves_single_model_cache_and_zero_hooks(
     portrait.close()
 
 
-def test_rebuilt_frontend_dist_serves_face_crop_and_ensemble_ui(
+def test_rebuilt_frontend_dist_serves_face_crop_ensemble_and_multiface_ui(
     app_checkpoints: Path,
 ) -> None:
     repo_root = Path(__file__).resolve().parents[1]
@@ -418,3 +418,340 @@ def test_rebuilt_frontend_dist_serves_face_crop_and_ensemble_ui(
     assert "Face Auto-Cropped" in js_resp.text
     assert "Unified Ensemble Verdict" in js_resp.text
     assert "Needs Review (Uncertain)" in js_resp.text
+    assert "Multi-Face Forensic Analysis" in js_resp.text
+    assert "Whole-Image Roll-Up Verdict" in js_resp.text
+    assert "Inspect XAI for Face #" in js_resp.text
+
+
+def _group_image_with_tiny_face() -> Image.Image:
+    # 3 valid faces (drawn out of order) + 1 tiny face (<48px) on a neutral studio canvas.
+    canvas = Image.new("RGB", (1480, 620), (225, 222, 215))
+    _draw_synthetic_face(canvas, cx=1080, cy=310, size=180)
+    _draw_synthetic_face(canvas, cx=240, cy=290, size=160)
+    _draw_synthetic_face(canvas, cx=660, cy=300, size=150)
+    _draw_synthetic_face(canvas, cx=1360, cy=120, size=32)
+    return canvas
+
+
+def test_predict_faces_model_outer_cache_loads_each_checkpoint_once_and_skips_tiny(
+    tmp_path: Path,
+    app_checkpoints: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+    group = _group_image_with_tiny_face()
+    raw_png = _image_to_png_bytes(group)
+
+    live_refs: list[weakref.ReferenceType[Any]] = []
+    max_simultaneous_live = 0
+    load_calls = 0
+    hook_counts: list[int] = []
+    real_loader = inference_service_module.factory.load_inference_checkpoint
+
+    def tracked_loader(checkpoint_path: Path, *, map_location: str | torch.device | None = None):
+        nonlocal load_calls, max_simultaneous_live
+        alive_before = [ref for ref in live_refs if ref() is not None]
+        max_simultaneous_live = max(max_simultaneous_live, len(alive_before))
+        load_calls += 1
+        model, meta = real_loader(checkpoint_path, map_location=map_location)
+        live_refs.append(weakref.ref(model))
+        orig_forward = model.forward
+
+        def wrapped_forward(*args: Any, **kwargs: Any):
+            try:
+                return orig_forward(*args, **kwargs)
+            finally:
+                hook_counts.append(count_registered_hooks(model))
+
+        model.forward = wrapped_forward  # type: ignore[method-assign]
+        alive_after = [ref for ref in live_refs if ref() is not None]
+        max_simultaneous_live = max(max_simultaneous_live, len(alive_after))
+        return model, meta
+
+    monkeypatch.setattr(
+        inference_service_module.factory,
+        "load_inference_checkpoint",
+        tracked_loader,
+    )
+
+    resp = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "all", "auto_face_crop": "true", "min_face_size_px": "48"},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    assert body["model"] == "all"
+    assert body["source"] == "upload"
+    assert body["face_detection_status"] == "multi_face"
+    assert body["min_face_size_px"] == 48
+    assert body["image_width"] == 1480
+    assert body["image_height"] == 620
+    assert body["faces_evaluated"] == 3
+    assert body["skipped_tiny_faces"] == 1
+    assert body["faces_detected_total"] == 4
+    assert body["unavailable_models"] == []
+
+    # Preview JPEG downscaled to max side <= 1280 preserving aspect ratio.
+    assert isinstance(body["oriented_preview_base64"], str)
+    import base64
+
+    preview_bytes = base64.b64decode(body["oriented_preview_base64"])
+    with Image.open(io.BytesIO(preview_bytes)) as preview_img:
+        assert preview_img.format == "JPEG"
+        assert max(preview_img.size) == 1280
+        assert preview_img.width / preview_img.height == pytest.approx(1480 / 620, abs=0.02)
+
+    assert [f["face_index"] for f in body["faces"]] == [1, 2, 3]
+    for face in body["faces"]:
+        assert len(face["results"]) == 3
+        assert all(item["xai_method"] == "none" for item in face["results"])
+        expected_fake = sum(item["probabilities"]["fake"] for item in face["results"]) / 3.0
+        assert face["ensemble"]["probabilities"]["fake"] == pytest.approx(expected_fake, abs=1e-9)
+
+    overall = body["overall_verdict"]
+    assert overall is not None
+    all_indices = sorted(
+        overall["manipulated_face_indices"]
+        + overall["uncertain_face_indices"]
+        + overall["real_face_indices"]
+    )
+    assert all_indices == [1, 2, 3]
+
+    # Model-Outer proof: 3 models loaded EXACTLY ONCE across 3 faces (NOT 9!).
+    assert load_calls == 3
+    assert max_simultaneous_live <= 1
+    assert len(hook_counts) == 9
+    assert all(count == 0 for count in hook_counts)
+    assert all(ref() is None for ref in live_refs)
+    assert app.state.inference_service.cached_model_name is None
+    group.close()
+
+
+def test_predict_crop_box_aligns_xai_and_rejects_invalid_or_sample_conflict(
+    tmp_path: Path,
+    app_checkpoints: Path,
+) -> None:
+    samples_dir = _build_face_samples_dir(tmp_path)
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        samples_dir=samples_dir,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+    group = _group_image_with_tiny_face()
+    raw_png = _image_to_png_bytes(group)
+
+    # First detect faces to get exact crop_box for Face #2.
+    faces_resp = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "convnext_small", "auto_face_crop": "true"},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert faces_resp.status_code == 200, faces_resp.text
+    face2_box = faces_resp.json()["faces"][1]["box"]
+    box_str = ",".join(str(v) for v in face2_box)
+
+    pred_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"model": "convnext_small", "xai": "gradcam", "crop_box": box_str},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert pred_resp.status_code == 200, pred_resp.text
+    pred_body = pred_resp.json()
+    assert pred_body["face_crop_applied"] is True
+    assert pred_body["face_crop_status"] == "cropped"
+    assert pred_body["face_crop_box"] == face2_box
+    orig_xai = _decode_base64_png(pred_body["original_base64"])
+    expected_face2 = EnsureRGBSize(256)(group.crop(tuple(face2_box)))
+    assert _mean_abs_diff(orig_xai, expected_face2) == 0.0
+    assert np.asarray(_decode_base64_png(pred_body["heatmap_base64"])).std() > 0.0
+    cached_model = app.state.inference_service._cached_model
+    assert cached_model is not None
+    assert count_registered_hooks(cached_model) == 0
+    expected_face2.close()
+
+    for bad_box in ("1,2,3", "a,b,c,d", "10,10,5,50", "-1,0,100,100", "0,0,9999,100", "0,0,10.5,100"):
+        bad_resp = _request(
+            app,
+            "POST",
+            "/api/predict",
+            data={"model": "convnext_small", "xai": "none", "crop_box": bad_box},
+            files={"file": ("group.png", raw_png, "image/png")},
+        )
+        assert bad_resp.status_code == 422, (bad_box, bad_resp.text)
+        assert bad_resp.json()["error"] == "invalid_crop_box"
+
+    conflict_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={
+            "sample_id": "fake_001",
+            "model": "convnext_small",
+            "xai": "none",
+            "crop_box": "0,0,128,128",
+        },
+    )
+    assert conflict_resp.status_code == 422, conflict_resp.text
+    group.close()
+
+
+def test_encode_oriented_preview_handles_large_rgba_image_without_closing_caller() -> None:
+    import base64
+
+    rgba = Image.new("RGBA", (1600, 1200), (40, 120, 200, 180))
+    try:
+        preview_b64 = inference_service_module._encode_oriented_preview_jpeg_base64(rgba)
+        raw_jpeg = base64.b64decode(preview_b64)
+        with Image.open(io.BytesIO(raw_jpeg)) as decoded:
+            assert decoded.format == "JPEG"
+            assert decoded.mode == "RGB"
+            assert max(decoded.size) == 1280
+            assert decoded.size == (1280, 960)
+        # Caller's original RGBA image must remain open and intact.
+        assert rgba.getpixel((0, 0)) == (40, 120, 200, 180)
+    finally:
+        rgba.close()
+
+
+def test_predict_crop_box_model_all_skips_yunet_aligns_xai_and_cleans_cache(
+    tmp_path: Path,
+    app_checkpoints: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+    group = _group_image_with_tiny_face()
+    raw_png = _image_to_png_bytes(group)
+
+    faces_resp = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "convnext_small", "auto_face_crop": "true"},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert faces_resp.status_code == 200, faces_resp.text
+    face2_box = faces_resp.json()["faces"][1]["box"]
+    box_str = ",".join(str(v) for v in face2_box)
+
+    # Clear cached model so we verify clean eviction after model="all".
+    app.state.inference_service.evict()
+
+    crop_calls = 0
+    hook_counts_after_xai: list[int] = []
+    real_crop = app.state.inference_service.face_cropper.crop
+    real_gradcam = inference_service_module.generate_gradcam
+
+    def tracked_crop(image: Image.Image, *, enabled: bool = True):
+        nonlocal crop_calls
+        crop_calls += 1
+        return real_crop(image, enabled=enabled)
+
+    def tracked_gradcam(model: torch.nn.Module, *args: Any, **kwargs: Any):
+        try:
+            return real_gradcam(model, *args, **kwargs)
+        finally:
+            hook_counts_after_xai.append(count_registered_hooks(model))
+
+    monkeypatch.setattr(app.state.inference_service.face_cropper, "crop", tracked_crop)
+    monkeypatch.setattr(inference_service_module, "generate_gradcam", tracked_gradcam)
+
+    resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"model": "all", "xai": "gradcam", "crop_box": box_str},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["model"] == "all"
+    assert body["face_crop_applied"] is True
+    assert body["face_crop_status"] == "cropped"
+    assert body["face_crop_box"] == face2_box
+    assert len(body["results"]) == 3
+    assert "ensemble" in body
+    expected_fake = sum(item["probabilities"]["fake"] for item in body["results"]) / 3.0
+    assert body["ensemble"]["probabilities"]["fake"] == pytest.approx(expected_fake, abs=1e-9)
+
+    expected_face2 = EnsureRGBSize(256)(group.crop(tuple(face2_box)))
+    for item in body["results"]:
+        assert item["face_crop_box"] == face2_box
+        orig = _decode_base64_png(item["original_base64"])
+        assert _mean_abs_diff(orig, expected_face2) == 0.0
+        assert np.asarray(_decode_base64_png(item["heatmap_base64"])).std() > 0.0
+        assert np.asarray(_decode_base64_png(item["overlay_base64"])).std() > 0.0
+
+    assert crop_calls == 0
+    assert len(hook_counts_after_xai) == 3
+    assert all(count == 0 for count in hook_counts_after_xai)
+    assert app.state.inference_service.cached_model_name is None
+
+    expected_face2.close()
+    group.close()
+
+
+def test_predict_faces_sample_bypassed_and_param_validation(
+    tmp_path: Path,
+    app_checkpoints: Path,
+) -> None:
+    samples_dir = _build_face_samples_dir(tmp_path)
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        samples_dir=samples_dir,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+
+    resp_sample = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"sample_id": "fake_001", "model": "all", "auto_face_crop": "true"},
+    )
+    assert resp_sample.status_code == 200, resp_sample.text
+    body = resp_sample.json()
+    assert body["source"] == "sample"
+    assert body["sample_id"] == "fake_001"
+    assert body["face_detection_status"] == "sample_bypassed"
+    assert body["faces_evaluated"] == 0
+    assert body["faces"] == []
+    assert body["overall_verdict"] is None
+
+    portrait = _portrait_image()
+    raw_png = _image_to_png_bytes(portrait)
+    portrait.close()
+
+    resp_min = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "all", "min_face_size_px": "0"},
+        files={"file": ("portrait.png", raw_png, "image/png")},
+    )
+    assert resp_min.status_code == 422
+
+    resp_model = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "unknown_arch"},
+        files={"file": ("portrait.png", raw_png, "image/png")},
+    )
+    assert resp_model.status_code == 422

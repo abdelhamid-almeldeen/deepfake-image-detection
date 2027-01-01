@@ -99,6 +99,31 @@ export function modelDisplayName(shortName) {
   return MODEL_DISPLAY_MAP[shortName] || shortName;
 }
 
+export const VERDICT_META = {
+  real: {
+    label: "REAL",
+    toneClass: "verdict-real",
+    badgeTone: "badge-ok",
+    color: "#2c5e46",
+  },
+  fake: {
+    label: "FAKE",
+    toneClass: "verdict-fake",
+    badgeTone: "badge-fake-soft",
+    color: "#8e1f2d",
+  },
+  uncertain: {
+    label: "UNCERTAIN",
+    toneClass: "verdict-uncertain",
+    badgeTone: "badge-missing",
+    color: "#9a6324",
+  },
+};
+
+export function getVerdictMeta(verdict) {
+  return VERDICT_META[verdict] || VERDICT_META.uncertain;
+}
+
 export function faceCropSummary(result) {
   if (!result || !result.face_crop_status) return null;
   const box =

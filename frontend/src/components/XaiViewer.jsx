@@ -41,6 +41,7 @@ export default function XaiViewer({
   opacity,
   onOpacityChange,
   previewUrl,
+  emptyMessage = null,
 }) {
   const isCompareMode = Boolean(compareResult);
   const compareItemsWithMaps = (compareResult?.results || []).filter(
@@ -155,8 +156,8 @@ export default function XaiViewer({
       ) : (
         <div className="empty-state viewer-empty">
           <p>
-            No attribution map rendered yet. Attribution tensors and PyTorch hooks are created
-            on demand and released immediately after each model run.
+            {emptyMessage ||
+              "No attribution map rendered yet. Attribution tensors and PyTorch hooks are created on demand and released immediately after each model run."}
           </p>
         </div>
       )}

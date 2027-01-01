@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from src.app.ensemble import compute_ensemble_verdict
-from src.app.schemas import ModelShortName, PredictResponse
+from src.app.ensemble import aggregate_multi_face_verdict, compute_ensemble_verdict
+from src.app.schemas import FaceAnalysisSchema, ModelShortName, PredictResponse
 
 _MODEL_IDS: dict[ModelShortName, str] = {
     "efficientnetv2_m": "tf_efficientnetv2_m.in21k_ft_in1k",
@@ -234,3 +234,78 @@ def test_partial_availability_single_model_and_two_model_tie() -> None:
     assert two_model_decisive.probabilities["fake"] == pytest.approx(0.715, abs=1e-9)
     assert "1 FAKE vs 1 REAL" in two_model_decisive.rationale
     assert "dissenting model's" in two_model_decisive.rationale
+
+
+def _make_face_analysis(face_index: int, fake_probs: tuple[float, float, float]) -> FaceAnalysisSchema:
+    models: list[ModelShortName] = ["efficientnetv2_m", "convnext_small", "swinv2_small"]
+    results = [_make_result(m, p) for m, p in zip(models, fake_probs)]
+    return FaceAnalysisSchema(
+        face_index=face_index,
+        box=[face_index * 100, 10, face_index * 100 + 80, 90],
+        raw_box=[face_index * 100 + 5, 15, face_index * 100 + 75, 85],
+        detection_score=0.92,
+        results=results,
+        ensemble=compute_ensemble_verdict(results),
+    )
+
+
+def test_aggregate_multi_face_verdict_empty_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        aggregate_multi_face_verdict([])
+
+
+def test_aggregate_multi_face_verdict_all_real() -> None:
+    faces = [
+        _make_face_analysis(1, (0.05, 0.08, 0.04)),
+        _make_face_analysis(2, (0.10, 0.12, 0.09)),
+        _make_face_analysis(3, (0.02, 0.03, 0.04)),
+    ]
+    overall = aggregate_multi_face_verdict(faces)
+    assert overall.verdict == "real"
+    assert overall.manipulated_face_indices == []
+    assert overall.uncertain_face_indices == []
+    assert overall.real_face_indices == [1, 2, 3]
+    assert "All 3 evaluated face(s) verified REAL." == overall.rationale
+
+
+def test_aggregate_multi_face_verdict_one_fake_among_three() -> None:
+    faces = [
+        _make_face_analysis(3, (0.05, 0.05, 0.05)),
+        _make_face_analysis(1, (0.08, 0.06, 0.07)),
+        _make_face_analysis(2, (0.94, 0.91, 0.96)),
+    ]
+    overall = aggregate_multi_face_verdict(faces)
+    assert overall.verdict == "fake"
+    assert overall.manipulated_face_indices == [2]
+    assert overall.uncertain_face_indices == []
+    assert overall.real_face_indices == [1, 3]
+    assert "Face #2 of 3 flagged FAKE" in overall.rationale
+
+
+def test_aggregate_multi_face_verdict_uncertain_plus_real() -> None:
+    faces = [
+        _make_face_analysis(1, (0.05, 0.08, 0.07)),
+        _make_face_analysis(2, (0.50, 0.52, 0.48)),
+    ]
+    overall = aggregate_multi_face_verdict(faces)
+    assert overall.verdict == "uncertain"
+    assert overall.manipulated_face_indices == []
+    assert overall.uncertain_face_indices == [2]
+    assert overall.real_face_indices == [1]
+    assert "Face #2" in overall.rationale
+    assert "UNCERTAIN" in overall.rationale
+
+
+def test_aggregate_multi_face_verdict_fake_overrides_uncertain() -> None:
+    faces = [
+        _make_face_analysis(2, (0.50, 0.50, 0.50)),
+        _make_face_analysis(3, (0.92, 0.95, 0.90)),
+        _make_face_analysis(1, (0.91, 0.88, 0.94)),
+    ]
+    overall = aggregate_multi_face_verdict(faces)
+    assert overall.verdict == "fake"
+    assert overall.manipulated_face_indices == [1, 3]
+    assert overall.uncertain_face_indices == [2]
+    assert overall.real_face_indices == []
+    assert "Face #1" in overall.rationale and "Face #3" in overall.rationale
+    assert "uncertain" in overall.rationale.lower()

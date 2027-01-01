@@ -65,6 +65,7 @@ export async function runPrediction({
   xai,
   alpha = 0.45,
   autoFaceCrop = true,
+  cropBox = null,
 }) {
   const formData = new FormData();
   if (file) {
@@ -76,6 +77,11 @@ export async function runPrediction({
   formData.append("xai", xai);
   formData.append("alpha", String(alpha));
   formData.append("auto_face_crop", autoFaceCrop ? "true" : "false");
+  if (Array.isArray(cropBox) && cropBox.length === 4) {
+    formData.append("crop_box", cropBox.join(","));
+  } else if (typeof cropBox === "string" && cropBox.trim()) {
+    formData.append("crop_box", cropBox.trim());
+  }
 
   return requestJson(
     "/api/predict",
@@ -84,5 +90,32 @@ export async function runPrediction({
       body: formData,
     },
     "Prediction request failed to reach backend"
+  );
+}
+
+export async function runMultiFacePrediction({
+  file = null,
+  sampleId = null,
+  model = "all",
+  autoFaceCrop = true,
+  minFaceSizePx = 48,
+}) {
+  const formData = new FormData();
+  if (file) {
+    formData.append("file", file);
+  } else if (sampleId) {
+    formData.append("sample_id", sampleId);
+  }
+  formData.append("model", model);
+  formData.append("auto_face_crop", autoFaceCrop ? "true" : "false");
+  formData.append("min_face_size_px", String(minFaceSizePx));
+
+  return requestJson(
+    "/api/predict/faces",
+    {
+      method: "POST",
+      body: formData,
+    },
+    "Multi-face prediction request failed to reach backend"
   );
 }

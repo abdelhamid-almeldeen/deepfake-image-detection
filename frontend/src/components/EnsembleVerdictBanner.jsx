@@ -1,5 +1,5 @@
 import ProbabilityBars from "./ProbabilityBars.jsx";
-import { formatPct } from "../utils/format.js";
+import { formatPct, getVerdictMeta } from "../utils/format.js";
 
 function agreementBadge(ensemble) {
   const evaluated = Number(ensemble?.models_evaluated || 0);
@@ -29,12 +29,7 @@ export default function EnsembleVerdictBanner({ ensemble, activeSample }) {
   if (!ensemble) return null;
 
   const verdict = ensemble.verdict || "uncertain";
-  const verdictTone =
-    verdict === "fake"
-      ? "verdict-fake"
-      : verdict === "real"
-      ? "verdict-real"
-      : "verdict-uncertain";
+  const verdictTone = getVerdictMeta(verdict).toneClass;
   const agreement = agreementBadge(ensemble);
   const gtBadge = groundTruthBadge(ensemble, activeSample);
 

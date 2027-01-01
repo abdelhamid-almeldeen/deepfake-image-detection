@@ -9,6 +9,8 @@ from src.app.schemas import (
     EnsembleAgreement,
     EnsembleVerdict,
     EnsembleVerdictSchema,
+    FaceAnalysisSchema,
+    MultiFaceOverallVerdictSchema,
     PredictResponse,
     UncertaintyReason,
 )
@@ -124,5 +126,59 @@ def compute_ensemble_verdict(
         votes={"real": count_real, "fake": count_fake},
         agreement=agreement,
         uncertainty_reason=uncertainty_reason,
+        rationale=rationale,
+    )
+
+
+def _format_face_labels(indices: Sequence[int]) -> str:
+    return ", ".join(f"Face #{idx}" for idx in indices)
+
+
+def aggregate_multi_face_verdict(
+    faces: Sequence[FaceAnalysisSchema],
+) -> MultiFaceOverallVerdictSchema:
+    """Roll up per-face ensemble verdicts into a single whole-image forensic verdict."""
+
+    if not faces:
+        raise ValueError("Cannot compute multi-face overall verdict from empty faces.")
+
+    manipulated = sorted(face.face_index for face in faces if face.ensemble.verdict == "fake")
+    uncertain = sorted(face.face_index for face in faces if face.ensemble.verdict == "uncertain")
+    real = sorted(face.face_index for face in faces if face.ensemble.verdict == "real")
+    total = len(faces)
+
+    if manipulated:
+        verdict: EnsembleVerdict = "fake"
+        label = "face" if len(manipulated) == 1 else "faces"
+        rationale = (
+            f"Manipulated {label} detected ({_format_face_labels(manipulated)} "
+            f"of {total} flagged FAKE)."
+        )
+        if uncertain:
+            rationale += (
+                f" Also flagged {len(uncertain)} uncertain face(s) for review "
+                f"({_format_face_labels(uncertain)})."
+            )
+    elif uncertain:
+        verdict = "uncertain"
+        if len(uncertain) == 1:
+            rationale = (
+                f"No face confirmed FAKE, but {_format_face_labels(uncertain)} "
+                f"of {total} requires manual review (UNCERTAIN)."
+            )
+        else:
+            rationale = (
+                f"No face confirmed FAKE, but {len(uncertain)} of {total} faces "
+                f"require manual review ({_format_face_labels(uncertain)} UNCERTAIN)."
+            )
+    else:
+        verdict = "real"
+        rationale = f"All {total} evaluated face(s) verified REAL."
+
+    return MultiFaceOverallVerdictSchema(
+        verdict=verdict,
+        manipulated_face_indices=manipulated,
+        uncertain_face_indices=uncertain,
+        real_face_indices=real,
         rationale=rationale,
     )
