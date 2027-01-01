@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 import torch
 
@@ -21,11 +23,13 @@ from src.app.inference_service import (
     decode_uploaded_image,
     parse_crop_box,
 )
+from src.app.pdf_report import build_forensic_pdf_report
 from src.app.reports import load_reports_summary, resolve_report_plot_path
 from src.app.samples import load_samples_catalog, resolve_sample_image_path
 from src.app.schemas import (
     ComparePredictResponse,
     ErrorResponse,
+    ForensicPdfReportRequest,
     HealthResponse,
     MultiFacePredictResponse,
     PredictResponse,
@@ -302,6 +306,87 @@ def create_app(
             )
         finally:
             image.close()
+
+    @application.post("/api/report/pdf")
+    async def post_report_pdf(
+        file: UploadFile | None = File(None),
+        sample_id: str | None = Form(None),
+        report_payload: str = Form(...),
+    ) -> Response:
+        upload_label = (
+            Path(file.filename).name.strip()
+            if file is not None and file.filename and file.filename.strip()
+            else "upload"
+        )
+        raw_bytes, source_kind, normalized_sample_id = await _load_source_bytes(
+            file,
+            sample_id,
+        )
+        try:
+            parsed_json = json.loads(report_payload)
+        except json.JSONDecodeError as exc:
+            raise ServiceError(
+                status_code=422,
+                error="invalid_report_payload",
+                message=f"report_payload must be valid JSON: {exc.msg}.",
+            ) from exc
+        if not isinstance(parsed_json, dict):
+            raise ServiceError(
+                status_code=422,
+                error="invalid_report_payload",
+                message="report_payload must be a JSON object.",
+            )
+        try:
+            report_request = ForensicPdfReportRequest.model_validate(parsed_json)
+        except ValidationError as exc:
+            safe_errors = [
+                {
+                    "loc": list(item.get("loc", ())),
+                    "msg": str(item.get("msg", "invalid")),
+                    "type": str(item.get("type", "value_error")),
+                }
+                for item in exc.errors()
+            ]
+            summary = "; ".join(
+                f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
+                for item in safe_errors
+            )
+            raise ServiceError(
+                status_code=422,
+                error="invalid_report_payload",
+                message=summary or "report_payload failed schema validation.",
+                detail=safe_errors,
+            ) from exc
+
+        sample_ground_truth: str | None = None
+        source_label = upload_label
+        if source_kind == "sample" and normalized_sample_id is not None:
+            source_label = normalized_sample_id
+            catalog = load_samples_catalog(resolved_samples)
+            for item in catalog.samples:
+                if item.id == normalized_sample_id:
+                    sample_ground_truth = item.label_name
+                    break
+
+        image = decode_uploaded_image(raw_bytes, max_image_pixels=max_image_pixels)
+        try:
+            pdf_bytes, filename = await run_in_threadpool(
+                build_forensic_pdf_report,
+                raw_bytes=raw_bytes,
+                oriented_image=image,
+                source=source_kind,  # type: ignore[arg-type]
+                source_label=source_label,
+                request=report_request,
+                sample_ground_truth=sample_ground_truth,
+            )
+        finally:
+            image.close()
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     _configure_frontend_serving(application, resolved_frontend_dist)
     return application

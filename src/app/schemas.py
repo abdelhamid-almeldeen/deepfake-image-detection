@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.app.face_crop import FaceCropStatus, MultiFaceStatus
 
@@ -14,6 +15,8 @@ PredictedClass = Literal["real", "fake"]
 EnsembleVerdict = Literal["real", "fake", "uncertain"]
 EnsembleAgreement = Literal["unanimous", "split", "single_model"]
 UncertaintyReason = Literal["ambiguous_probability", "model_disagreement"]
+ReportMode = Literal["single", "compare", "multi_face"]
+_POSITIVE_INT_KEY_RE = re.compile(r"^[1-9]\d*$")
 
 
 class ModelStatusSchema(BaseModel):
@@ -361,6 +364,46 @@ class ReportsResponse(BaseModel):
     comparison_table: list[ComparisonTableRowSchema] = Field(default_factory=list)
     cross_model_error_analysis: CrossModelErrorAnalysisSchema | None = None
     dataset_audit: DatasetAuditSchema | None = None
+
+
+class ForensicPdfReportRequest(BaseModel):
+    """Structured analysis payload submitted to ``POST /api/report/pdf``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: ReportMode
+    generated_at: str | None = None
+    single_result: PredictResponse | None = None
+    compare_result: ComparePredictResponse | None = None
+    multi_face_result: MultiFacePredictResponse | None = None
+    face_xai_results: dict[str, PredictResponse | ComparePredictResponse] = Field(
+        default_factory=dict
+    )
+
+    @model_validator(mode="after")
+    def validate_mode_payload_pairing(self) -> ForensicPdfReportRequest:
+        expected_field = {
+            "single": "single_result",
+            "compare": "compare_result",
+            "multi_face": "multi_face_result",
+        }[self.mode]
+        present_fields = [
+            name
+            for name in ("single_result", "compare_result", "multi_face_result")
+            if getattr(self, name) is not None
+        ]
+        if present_fields != [expected_field]:
+            raise ValueError(
+                f"Mode {self.mode!r} requires only {expected_field!r}; "
+                f"got non-null fields {present_fields!r}."
+            )
+        for key in self.face_xai_results:
+            if not _POSITIVE_INT_KEY_RE.fullmatch(key):
+                raise ValueError(
+                    f"face_xai_results keys must be positive 1-indexed integer strings; "
+                    f"got {key!r}."
+                )
+        return self
 
 
 class ErrorResponse(BaseModel):
