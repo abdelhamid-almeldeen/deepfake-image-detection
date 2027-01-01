@@ -119,3 +119,58 @@ export async function runMultiFacePrediction({
     "Multi-face prediction request failed to reach backend"
   );
 }
+
+function extractFilenameFromDisposition(headerValue, fallback = "forensic-report.pdf") {
+  if (!headerValue || typeof headerValue !== "string") {
+    return fallback;
+  }
+  const utf8Match = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
+  const plainMatch = headerValue.match(/filename="([^"]+)"/i) || headerValue.match(/filename=([^;]+)/i);
+  const raw = utf8Match?.[1] || plainMatch?.[1];
+  if (!raw) {
+    return fallback;
+  }
+  let decoded = raw.trim();
+  if (utf8Match) {
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      return fallback;
+    }
+  }
+  const sanitized = decoded.split(/[\\/]/).pop()?.trim();
+  return sanitized || fallback;
+}
+
+export async function exportForensicPdf({
+  file = null,
+  sampleId = null,
+  reportPayload,
+}) {
+  const formData = new FormData();
+  if (file) {
+    formData.append("file", file);
+  } else if (sampleId) {
+    formData.append("sample_id", sampleId);
+  }
+  formData.append("report_payload", JSON.stringify(reportPayload));
+
+  let response;
+  try {
+    response = await fetch("/api/report/pdf", {
+      method: "POST",
+      body: formData,
+    });
+  } catch (err) {
+    throw new ApiError(
+      `PDF report export failed to reach backend: ${err?.message || "network error"}.`,
+      { code: "network_error" }
+    );
+  }
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  const blob = await response.blob();
+  const filename = extractFilenameFromDisposition(response.headers.get("Content-Disposition"));
+  return { blob, filename };
+}
