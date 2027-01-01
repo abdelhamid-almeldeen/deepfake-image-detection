@@ -1,8 +1,8 @@
 import ActiveSampleStrip from "./ActiveSampleStrip.jsx";
 import EnsembleVerdictBanner from "./EnsembleVerdictBanner.jsx";
 import FaceCropBadge from "./FaceCropBadge.jsx";
-import ProbabilityBars from "./ProbabilityBars.jsx";
-import { XAI_LABEL_MAP, formatMb, formatMs, formatPct, modelDisplayName } from "../utils/format.js";
+import ModelResultCards from "./ModelResultCards.jsx";
+import { XAI_LABEL_MAP, formatMb, formatMs } from "../utils/format.js";
 
 export default function CompareResultsGrid({ compareResult, activeSample }) {
   return (
@@ -55,70 +55,12 @@ export default function CompareResultsGrid({ compareResult, activeSample }) {
         </div>
       </div>
 
-      <div className="compare-cards-grid">
-        {compareResult.results.map((item) => {
-          const matchesGroundTruth =
-            activeSample ? item.predicted_class === activeSample.label_name : null;
-
-          return (
-            <article key={item.model} className="compare-card">
-              <div className="compare-card-header">
-                <div>
-                  <h3>{modelDisplayName(item.model)}</h3>
-                  <div className="model-id">{item.model_name}</div>
-                </div>
-                <span
-                  className={`verdict-pill ${
-                    item.predicted_class === "fake" ? "verdict-fake" : "verdict-real"
-                  }`}
-                >
-                  {item.predicted_class.toUpperCase()} · {formatPct(item.confidence)}
-                </span>
-              </div>
-
-              {matchesGroundTruth !== null && (
-                <div className="gt-match-row">
-                  <span className={`badge ${matchesGroundTruth ? "badge-ok" : "badge-fake-soft"}`}>
-                    {matchesGroundTruth ? "Matches Ground Truth" : "Misclassified"}
-                  </span>
-                </div>
-              )}
-
-              <ProbabilityBars probabilities={item.probabilities} />
-
-              <div className="compare-card-metrics">
-                <div>
-                  <span>Infer</span>
-                  <strong>{formatMs(item.inference_latency_ms)}</strong>
-                </div>
-                <div>
-                  <span>XAI</span>
-                  <strong>
-                    {item.xai_method === "none" ? "0 ms" : formatMs(item.xai_latency_ms)}
-                  </strong>
-                </div>
-                <div>
-                  <span>Peak RAM</span>
-                  <strong>{formatMb(item.peak_ram_mb)}</strong>
-                </div>
-              </div>
-            </article>
-          );
-        })}
-
-        {compareResult.unavailable_models?.map((missing) => (
-          <article key={missing.model} className="compare-card compare-card-unavailable">
-            <div className="compare-card-header">
-              <div>
-                <h3>{missing.display_name}</h3>
-                <div className="model-id">{missing.model_name}</div>
-              </div>
-              <span className="badge badge-missing">Unavailable</span>
-            </div>
-            <p className="unavailable-reason">{missing.reason}</p>
-          </article>
-        ))}
-      </div>
+      <ModelResultCards
+        results={compareResult.results}
+        unavailableModels={compareResult.unavailable_models}
+        activeSample={activeSample}
+        xaiFallbackLabel="0 ms"
+      />
     </div>
   );
 }

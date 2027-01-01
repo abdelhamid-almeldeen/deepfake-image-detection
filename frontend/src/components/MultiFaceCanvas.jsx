@@ -1,12 +1,4 @@
-const VERDICT_COLORS = {
-  real: "#2c5e46",
-  fake: "#8e1f2d",
-  uncertain: "#9a6324",
-};
-
-function verdictColor(verdict) {
-  return VERDICT_COLORS[verdict] || VERDICT_COLORS.uncertain;
-}
+import { getVerdictMeta } from "../utils/format.js";
 
 export default function MultiFaceCanvas({ result, selectedFaceIndex, onSelectFace }) {
   if (!result || !result.oriented_preview_base64) return null;
@@ -48,9 +40,10 @@ export default function MultiFaceCanvas({ result, selectedFaceIndex, onSelectFac
             const w = Math.max(1, x2 - x1);
             const h = Math.max(1, y2 - y1);
             const verdict = face.ensemble?.verdict || "uncertain";
-            const color = verdictColor(verdict);
+            const meta = getVerdictMeta(verdict);
+            const color = meta.color;
             const isSelected = face.face_index === selectedFaceIndex;
-            const labelText = `Face #${face.face_index} · ${verdict.toUpperCase()}`;
+            const labelText = `Face #${face.face_index} · ${meta.label}`;
             const labelWidth = Math.min(
               imgW,
               Math.max(labelHeight * 2.5, Math.round(labelText.length * fontSize * 0.62 + padX * 2))

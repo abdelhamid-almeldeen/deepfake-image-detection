@@ -1,19 +1,7 @@
 import EnsembleVerdictBanner from "./EnsembleVerdictBanner.jsx";
+import ModelResultCards from "./ModelResultCards.jsx";
 import MultiFaceCanvas from "./MultiFaceCanvas.jsx";
-import ProbabilityBars from "./ProbabilityBars.jsx";
-import { XAI_LABEL_MAP, formatMb, formatMs, formatPct, modelDisplayName } from "../utils/format.js";
-
-function verdictClass(verdict) {
-  if (verdict === "fake") return "verdict-fake";
-  if (verdict === "real") return "verdict-real";
-  return "verdict-uncertain";
-}
-
-function verdictBadgeTone(verdict) {
-  if (verdict === "fake") return "badge-fake-soft";
-  if (verdict === "real") return "badge-ok";
-  return "badge-missing";
-}
+import { XAI_LABEL_MAP, formatMb, formatMs, formatPct, getVerdictMeta, modelDisplayName } from "../utils/format.js";
 
 export default function MultiFaceResultsPanel({
   result,
@@ -31,9 +19,10 @@ export default function MultiFaceResultsPanel({
 
   const overall = result.overall_verdict;
   const overallState = overall?.verdict || "uncertain";
+  const overallMeta = getVerdictMeta(overallState);
   const selectedFace =
     result.faces.find((face) => face.face_index === selectedFaceIndex) || result.faces[0];
-  const selectedVerdict = selectedFace.ensemble?.verdict || "uncertain";
+  const selectedMeta = getVerdictMeta(selectedFace.ensemble?.verdict || "uncertain");
   const boxCoords = `[${selectedFace.box[0]}, ${selectedFace.box[1]}] → [${selectedFace.box[2]}, ${selectedFace.box[3]}]`;
   const xaiLabel = XAI_LABEL_MAP[xaiMode] || xaiMode;
 
@@ -80,9 +69,9 @@ export default function MultiFaceResultsPanel({
           </div>
 
           <div className="multi-face-overall-row">
-            <div className={`verdict-badge ensemble-verdict-pill ${verdictClass(overallState)}`}>
+            <div className={`verdict-badge ensemble-verdict-pill ${overallMeta.toneClass}`}>
               <span className="verdict-label">Image</span>
-              <strong className="verdict-value">{overallState.toUpperCase()}</strong>
+              <strong className="verdict-value">{overallMeta.label}</strong>
             </div>
             <p className="multi-face-overall-rationale">{overall.rationale}</p>
           </div>
@@ -117,6 +106,7 @@ export default function MultiFaceResultsPanel({
       <div className="face-chips-bar" role="group" aria-label="Detected face selector">
         {result.faces.map((face) => {
           const verdict = face.ensemble?.verdict || "uncertain";
+          const meta = getVerdictMeta(verdict);
           const isSelected = face.face_index === selectedFace.face_index;
           return (
             <button
@@ -127,9 +117,7 @@ export default function MultiFaceResultsPanel({
               onClick={() => onSelectFace(face.face_index)}
             >
               <span>Face #{face.face_index}</span>
-              <span className={`badge ${verdictBadgeTone(verdict)}`}>
-                {verdict.toUpperCase()}
-              </span>
+              <span className={`badge ${meta.badgeTone}`}>{meta.label}</span>
             </button>
           );
         })}
@@ -145,62 +133,19 @@ export default function MultiFaceResultsPanel({
               Detection {formatPct(selectedFace.detection_score)} · Crop {boxCoords}
             </span>
           </div>
-          <span className={`badge ${verdictBadgeTone(selectedVerdict)}`}>
-            {selectedVerdict.toUpperCase()} · {formatPct(selectedFace.ensemble?.confidence)}
+          <span className={`badge ${selectedMeta.badgeTone}`}>
+            {selectedMeta.label} · {formatPct(selectedFace.ensemble?.confidence)}
           </span>
         </div>
 
         <EnsembleVerdictBanner ensemble={selectedFace.ensemble} activeSample={null} />
 
-        <div className="compare-cards-grid">
-          {selectedFace.results.map((item) => (
-            <article key={item.model} className="compare-card">
-              <div className="compare-card-header">
-                <div>
-                  <h3>{modelDisplayName(item.model)}</h3>
-                  <div className="model-id">{item.model_name}</div>
-                </div>
-                <span
-                  className={`verdict-pill ${
-                    item.predicted_class === "fake" ? "verdict-fake" : "verdict-real"
-                  }`}
-                >
-                  {item.predicted_class.toUpperCase()} · {formatPct(item.confidence)}
-                </span>
-              </div>
-
-              <ProbabilityBars probabilities={item.probabilities} />
-
-              <div className="compare-card-metrics">
-                <div>
-                  <span>Infer</span>
-                  <strong>{formatMs(item.inference_latency_ms)}</strong>
-                </div>
-                <div>
-                  <span>XAI</span>
-                  <strong>On click</strong>
-                </div>
-                <div>
-                  <span>Peak RAM</span>
-                  <strong>{formatMb(item.peak_ram_mb)}</strong>
-                </div>
-              </div>
-            </article>
-          ))}
-
-          {result.unavailable_models?.map((missing) => (
-            <article key={missing.model} className="compare-card compare-card-unavailable">
-              <div className="compare-card-header">
-                <div>
-                  <h3>{missing.display_name}</h3>
-                  <div className="model-id">{missing.model_name}</div>
-                </div>
-                <span className="badge badge-missing">Unavailable</span>
-              </div>
-              <p className="unavailable-reason">{missing.reason}</p>
-            </article>
-          ))}
-        </div>
+        <ModelResultCards
+          results={selectedFace.results}
+          unavailableModels={result.unavailable_models}
+          activeSample={null}
+          xaiFallbackLabel="On click"
+        />
 
         <div className="face-xai-action-bar">
           <button

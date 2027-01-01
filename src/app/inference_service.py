@@ -96,21 +96,27 @@ def _encode_oriented_preview_jpeg_base64(
 
     img_w, img_h = image.size
     longest = max(img_w, img_h)
+    resized: Image.Image | None = None
+    converted: Image.Image | None = None
     preview = image
     try:
         if max_side > 0 and longest > max_side:
             scale = max_side / float(longest)
             new_w = max(1, int(round(img_w * scale)))
             new_h = max(1, int(round(img_h * scale)))
-            preview = image.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        elif preview.mode != "RGB":
-            preview = preview.convert("RGB")
+            resized = image.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            preview = resized
+        if preview.mode != "RGB":
+            converted = preview.convert("RGB")
+            preview = converted
         buf = io.BytesIO()
         preview.save(buf, format="JPEG", quality=quality)
         return base64.b64encode(buf.getvalue()).decode("ascii")
     finally:
-        if preview is not image:
-            preview.close()
+        if converted is not None:
+            converted.close()
+        if resized is not None:
+            resized.close()
 
 
 class ServiceError(Exception):

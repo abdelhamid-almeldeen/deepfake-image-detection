@@ -15,7 +15,7 @@ import OverviewPage from "./components/OverviewPage.jsx";
 import SamplePicker from "./components/SamplePicker.jsx";
 import TelemetryPanel from "./components/TelemetryPanel.jsx";
 import XaiViewer from "./components/XaiViewer.jsx";
-import { FALLBACK_MODELS, XAI_LABEL_MAP, XAI_MODES, formatMb } from "./utils/format.js";
+import { FALLBACK_MODELS, XAI_LABEL_MAP, XAI_MODES, formatMb, modelDisplayName } from "./utils/format.js";
 
 function EditorialEmblem() {
   const petals = Array.from({ length: 12 }, (_, idx) => idx * 30);
@@ -84,11 +84,14 @@ export default function App() {
     [models, selectedModel]
   );
   const activeModelParam = compareAll ? "all" : selectedModel;
-  const activeXaiParam =
-    compareAll && xaiMode === "swin_attention" ? "gradcam" : xaiMode;
+  const multiFaceModelParam = multiFaceResult?.model || activeModelParam;
+  const multiFaceXaiParam =
+    xaiMode === "swin_attention" && multiFaceModelParam !== "swinv2_small"
+      ? "gradcam"
+      : xaiMode;
   const activeFaceXaiKey =
     multiFaceResult && selectedFaceIndex != null
-      ? `${selectedFaceIndex}:${activeModelParam}:${activeXaiParam}`
+      ? `${selectedFaceIndex}:${multiFaceModelParam}:${multiFaceXaiParam}`
       : null;
   const activeFaceXaiResult = activeFaceXaiKey ? faceXaiCache[activeFaceXaiKey] || null : null;
   const activePreviewUrl = selectedSample ? selectedSample.image_url : uploadPreviewUrl;
@@ -182,8 +185,10 @@ export default function App() {
       const targetFile = overrideOpts?.file || selectedFile;
       if (!face || !targetFile) return;
 
-      const modelParam = overrideOpts?.modelParam || activeModelParam;
-      const xaiParam = overrideOpts?.xaiParam || activeXaiParam;
+      const modelParam = overrideOpts?.modelParam || multiFaceModelParam;
+      const xaiParam =
+        overrideOpts?.xaiParam ||
+        (xaiMode === "swin_attention" && modelParam !== "swinv2_small" ? "gradcam" : xaiMode);
       if (xaiParam === "none") return;
 
       const cacheKey = `${face.face_index}:${modelParam}:${xaiParam}`;
@@ -214,7 +219,7 @@ export default function App() {
         refreshHealth();
       }
     },
-    [activeModelParam, activeXaiParam, faceXaiCache, opacity, refreshHealth, selectedFile]
+    [faceXaiCache, multiFaceModelParam, opacity, refreshHealth, selectedFile, xaiMode]
   );
 
   const executePrediction = useCallback(
@@ -791,11 +796,15 @@ export default function App() {
                   result={multiFaceResult}
                   selectedFaceIndex={selectedFaceIndex}
                   onSelectFace={setSelectedFaceIndex}
-                  xaiMode={activeXaiParam}
+                  xaiMode={multiFaceXaiParam}
                   xaiCached={Boolean(activeFaceXaiResult)}
                   xaiLoading={faceXaiLoading}
                   onInspectFaceXai={(face) => inspectFaceXai(face)}
-                  inspectModelLabel={compareAll ? "All 3 Models" : activeModelSpec.display_name}
+                  inspectModelLabel={
+                    multiFaceModelParam === "all"
+                      ? "All 3 Models"
+                      : modelDisplayName(multiFaceModelParam)
+                  }
                 />
               ) : compareResult ? (
                 <CompareResultsGrid
@@ -829,7 +838,7 @@ export default function App() {
                 previewUrl={multiFaceResult ? null : activePreviewUrl}
                 emptyMessage={
                   multiFaceResult && selectedFaceIndex != null
-                    ? activeXaiParam === "none"
+                    ? multiFaceXaiParam === "none"
                       ? `XAI overlay is off. Switch XAI Mode above to Grad-CAM or SwinV2 Attention, then click "Inspect XAI for Face #${selectedFaceIndex}".`
                       : `Click "Inspect XAI for Face #${selectedFaceIndex}" above to run on-demand spatial attribution for that face.`
                     : null

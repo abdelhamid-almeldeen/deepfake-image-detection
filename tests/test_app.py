@@ -608,6 +608,105 @@ def test_predict_crop_box_aligns_xai_and_rejects_invalid_or_sample_conflict(
     group.close()
 
 
+def test_encode_oriented_preview_handles_large_rgba_image_without_closing_caller() -> None:
+    import base64
+
+    rgba = Image.new("RGBA", (1600, 1200), (40, 120, 200, 180))
+    try:
+        preview_b64 = inference_service_module._encode_oriented_preview_jpeg_base64(rgba)
+        raw_jpeg = base64.b64decode(preview_b64)
+        with Image.open(io.BytesIO(raw_jpeg)) as decoded:
+            assert decoded.format == "JPEG"
+            assert decoded.mode == "RGB"
+            assert max(decoded.size) == 1280
+            assert decoded.size == (1280, 960)
+        # Caller's original RGBA image must remain open and intact.
+        assert rgba.getpixel((0, 0)) == (40, 120, 200, 180)
+    finally:
+        rgba.close()
+
+
+def test_predict_crop_box_model_all_skips_yunet_aligns_xai_and_cleans_cache(
+    tmp_path: Path,
+    app_checkpoints: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+    group = _group_image_with_tiny_face()
+    raw_png = _image_to_png_bytes(group)
+
+    faces_resp = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "convnext_small", "auto_face_crop": "true"},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert faces_resp.status_code == 200, faces_resp.text
+    face2_box = faces_resp.json()["faces"][1]["box"]
+    box_str = ",".join(str(v) for v in face2_box)
+
+    # Clear cached model so we verify clean eviction after model="all".
+    app.state.inference_service.evict()
+
+    crop_calls = 0
+    hook_counts_after_xai: list[int] = []
+    real_crop = app.state.inference_service.face_cropper.crop
+    real_gradcam = inference_service_module.generate_gradcam
+
+    def tracked_crop(image: Image.Image, *, enabled: bool = True):
+        nonlocal crop_calls
+        crop_calls += 1
+        return real_crop(image, enabled=enabled)
+
+    def tracked_gradcam(model: torch.nn.Module, *args: Any, **kwargs: Any):
+        try:
+            return real_gradcam(model, *args, **kwargs)
+        finally:
+            hook_counts_after_xai.append(count_registered_hooks(model))
+
+    monkeypatch.setattr(app.state.inference_service.face_cropper, "crop", tracked_crop)
+    monkeypatch.setattr(inference_service_module, "generate_gradcam", tracked_gradcam)
+
+    resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"model": "all", "xai": "gradcam", "crop_box": box_str},
+        files={"file": ("group.png", raw_png, "image/png")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["model"] == "all"
+    assert body["face_crop_applied"] is True
+    assert body["face_crop_status"] == "cropped"
+    assert body["face_crop_box"] == face2_box
+    assert len(body["results"]) == 3
+    assert "ensemble" in body
+    expected_fake = sum(item["probabilities"]["fake"] for item in body["results"]) / 3.0
+    assert body["ensemble"]["probabilities"]["fake"] == pytest.approx(expected_fake, abs=1e-9)
+
+    expected_face2 = EnsureRGBSize(256)(group.crop(tuple(face2_box)))
+    for item in body["results"]:
+        assert item["face_crop_box"] == face2_box
+        orig = _decode_base64_png(item["original_base64"])
+        assert _mean_abs_diff(orig, expected_face2) == 0.0
+        assert np.asarray(_decode_base64_png(item["heatmap_base64"])).std() > 0.0
+        assert np.asarray(_decode_base64_png(item["overlay_base64"])).std() > 0.0
+
+    assert crop_calls == 0
+    assert len(hook_counts_after_xai) == 3
+    assert all(count == 0 for count in hook_counts_after_xai)
+    assert app.state.inference_service.cached_model_name is None
+
+    expected_face2.close()
+    group.close()
+
+
 def test_predict_faces_sample_bypassed_and_param_validation(
     tmp_path: Path,
     app_checkpoints: Path,
