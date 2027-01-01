@@ -421,6 +421,8 @@ def test_rebuilt_frontend_dist_serves_face_crop_ensemble_and_multiface_ui(
     assert "Multi-Face Forensic Analysis" in js_resp.text
     assert "Whole-Image Roll-Up Verdict" in js_resp.text
     assert "Inspect XAI for Face #" in js_resp.text
+    assert "Export PDF Report" in js_resp.text
+    assert "/api/report/pdf" in js_resp.text
 
 
 def _group_image_with_tiny_face() -> Image.Image:
@@ -755,3 +757,192 @@ def test_predict_faces_sample_bypassed_and_param_validation(
         files={"file": ("portrait.png", raw_png, "image/png")},
     )
     assert resp_model.status_code == 422
+
+
+def test_report_pdf_exports_all_three_modes_without_loading_models(
+    tmp_path: Path,
+    app_checkpoints: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples_dir = _build_face_samples_dir(tmp_path)
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        samples_dir=samples_dir,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+
+    portrait = _portrait_image()
+    portrait_png = _image_to_png_bytes(portrait)
+    portrait.close()
+
+    group = _group_image_with_tiny_face()
+    group_png = _image_to_png_bytes(group)
+    group.close()
+
+    # Run predictions first to obtain real serialized API payloads.
+    single_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"model": "convnext_small", "xai": "gradcam"},
+        files={"file": ("portrait.png", portrait_png, "image/png")},
+    )
+    assert single_resp.status_code == 200, single_resp.text
+    single_payload = single_resp.json()
+
+    compare_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"sample_id": "fake_001", "model": "all", "xai": "gradcam"},
+    )
+    assert compare_resp.status_code == 200, compare_resp.text
+    compare_payload = compare_resp.json()
+
+    faces_resp = _request(
+        app,
+        "POST",
+        "/api/predict/faces",
+        data={"model": "efficientnetv2_m", "auto_face_crop": "true"},
+        files={"file": ("group.png", group_png, "image/png")},
+    )
+    assert faces_resp.status_code == 200, faces_resp.text
+    faces_payload = faces_resp.json()
+    face2_box = ",".join(str(v) for v in faces_payload["faces"][1]["box"])
+
+    face2_xai_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"model": "efficientnetv2_m", "xai": "gradcam", "crop_box": face2_box},
+        files={"file": ("group.png", group_png, "image/png")},
+    )
+    assert face2_xai_resp.status_code == 200, face2_xai_resp.text
+    face2_xai_payload = face2_xai_resp.json()
+
+    # Evict cached model and forbid any model loading during PDF exports.
+    app.state.inference_service.evict()
+    assert app.state.inference_service.cached_model_name is None
+
+    def fail_if_loaded(*_args: Any, **_kwargs: Any):
+        raise AssertionError("PDF export must not load PyTorch checkpoints!")
+
+    monkeypatch.setattr(
+        inference_service_module.factory,
+        "load_inference_checkpoint",
+        fail_if_loaded,
+    )
+
+    def assert_pdf_response(resp: Any) -> None:
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["content-type"] == "application/pdf"
+        disposition = resp.headers["content-disposition"]
+        assert disposition.startswith('attachment; filename="forensic-report-')
+        assert disposition.endswith('.pdf"')
+        assert resp.content.startswith(b"%PDF-")
+        assert b"%%EOF" in resp.content[-128:]
+        assert app.state.inference_service.cached_model_name is None
+
+    pdf_single = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={
+            "report_payload": json.dumps(
+                {"mode": "single", "single_result": single_payload}
+            )
+        },
+        files={"file": ("portrait.png", portrait_png, "image/png")},
+    )
+    assert_pdf_response(pdf_single)
+
+    pdf_compare = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={
+            "sample_id": "fake_001",
+            "report_payload": json.dumps(
+                {"mode": "compare", "compare_result": compare_payload}
+            ),
+        },
+    )
+    assert_pdf_response(pdf_compare)
+
+    pdf_multi = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={
+            "report_payload": json.dumps(
+                {
+                    "mode": "multi_face",
+                    "multi_face_result": faces_payload,
+                    "face_xai_results": {"2": face2_xai_payload},
+                }
+            )
+        },
+        files={"file": ("group.png", group_png, "image/png")},
+    )
+    assert_pdf_response(pdf_multi)
+
+
+def test_report_pdf_validation_errors_return_structured_422(
+    tmp_path: Path,
+    app_checkpoints: Path,
+) -> None:
+    samples_dir = _build_face_samples_dir(tmp_path)
+    app = create_app(
+        checkpoints_dir=app_checkpoints,
+        samples_dir=samples_dir,
+        frontend_dist_dir=tmp_path / "missing_dist",
+        device="cpu",
+    )
+    portrait = _portrait_image()
+    portrait_png = _image_to_png_bytes(portrait)
+    portrait.close()
+
+    # Malformed JSON
+    r_bad_json = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={"sample_id": "fake_001", "report_payload": "{not-json"},
+    )
+    assert r_bad_json.status_code == 422
+    assert r_bad_json.json()["error"] == "invalid_report_payload"
+
+    # Mode / payload mismatch
+    r_mismatch = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={
+            "sample_id": "fake_001",
+            "report_payload": json.dumps({"mode": "single"}),
+        },
+    )
+    assert r_mismatch.status_code == 422
+    assert r_mismatch.json()["error"] == "invalid_report_payload"
+
+    # Missing both file and sample_id
+    r_missing = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={"report_payload": json.dumps({"mode": "single"})},
+    )
+    assert r_missing.status_code == 422
+    assert r_missing.json()["error"] == "missing_input_source"
+
+    # Both file and sample_id supplied
+    r_both = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={"sample_id": "fake_001", "report_payload": json.dumps({"mode": "single"})},
+        files={"file": ("portrait.png", portrait_png, "image/png")},
+    )
+    assert r_both.status_code == 422
+    assert r_both.json()["error"] == "ambiguous_input_source"
