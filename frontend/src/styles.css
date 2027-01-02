@@ -291,6 +291,43 @@ code {
   font-size: 0.74rem;
 }
 
+.export-pdf-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ink);
+  border-radius: var(--radius-xs);
+}
+
+.export-pdf-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.export-pdf-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.export-pdf-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 8px 16px;
+  border-color: var(--ink);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .btn-primary {
   width: 100%;
   border: 1px solid var(--ink);

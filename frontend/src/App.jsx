@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  exportForensicPdf,
   fetchHealth,
   fetchReports,
   fetchSamples,
@@ -16,6 +17,22 @@ import SamplePicker from "./components/SamplePicker.jsx";
 import TelemetryPanel from "./components/TelemetryPanel.jsx";
 import XaiViewer from "./components/XaiViewer.jsx";
 import { FALLBACK_MODELS, XAI_LABEL_MAP, XAI_MODES, formatMb, modelDisplayName } from "./utils/format.js";
+
+function buildFaceXaiCacheKey(faceIndex, modelParam, xaiParam) {
+  return `${faceIndex}:${modelParam}:${xaiParam}`;
+}
+
+function findCachedFaceXai(faceXaiCache, faceIndex, modelParam, preferredXaiParam) {
+  if (preferredXaiParam && preferredXaiParam !== "none") {
+    const preferredKey = buildFaceXaiCacheKey(faceIndex, modelParam, preferredXaiParam);
+    if (faceXaiCache[preferredKey]) {
+      return faceXaiCache[preferredKey];
+    }
+  }
+  const prefix = `${faceIndex}:${modelParam}:`;
+  const match = Object.entries(faceXaiCache).find(([cacheKey]) => cacheKey.startsWith(prefix));
+  return match ? match[1] : null;
+}
 
 function EditorialEmblem() {
   const petals = Array.from({ length: 12 }, (_, idx) => idx * 30);
@@ -76,6 +93,7 @@ export default function App() {
   const [selectedFaceIndex, setSelectedFaceIndex] = useState(null);
   const [faceXaiCache, setFaceXaiCache] = useState({});
   const [faceXaiLoading, setFaceXaiLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [errorBanner, setErrorBanner] = useState(null);
 
   const models = health?.models?.length ? health.models : FALLBACK_MODELS;
@@ -91,11 +109,12 @@ export default function App() {
       : xaiMode;
   const activeFaceXaiKey =
     multiFaceResult && selectedFaceIndex != null
-      ? `${selectedFaceIndex}:${multiFaceModelParam}:${multiFaceXaiParam}`
+      ? buildFaceXaiCacheKey(selectedFaceIndex, multiFaceModelParam, multiFaceXaiParam)
       : null;
   const activeFaceXaiResult = activeFaceXaiKey ? faceXaiCache[activeFaceXaiKey] || null : null;
   const activePreviewUrl = selectedSample ? selectedSample.image_url : uploadPreviewUrl;
   const hasInputSource = Boolean(selectedFile || selectedSample);
+  const hasCompletedResult = Boolean(singleResult || compareResult || multiFaceResult);
 
   const clearAnalysisResults = useCallback(() => {
     setSingleResult(null);
@@ -191,7 +210,7 @@ export default function App() {
         (xaiMode === "swin_attention" && modelParam !== "swinv2_small" ? "gradcam" : xaiMode);
       if (xaiParam === "none") return;
 
-      const cacheKey = `${face.face_index}:${modelParam}:${xaiParam}`;
+      const cacheKey = buildFaceXaiCacheKey(face.face_index, modelParam, xaiParam);
       if (!overrideOpts?.skipCache && faceXaiCache[cacheKey]) {
         return;
       }
@@ -414,6 +433,83 @@ export default function App() {
     event.preventDefault();
     executePrediction({ file: selectedFile, sample: selectedSample });
   };
+
+  const handleExportPdf = useCallback(async () => {
+    if (!hasCompletedResult || (!selectedFile && !selectedSample) || exportingPdf) {
+      return;
+    }
+
+    let reportPayload;
+    if (multiFaceResult) {
+      const faceXaiResults = {};
+      for (const face of multiFaceResult.faces || []) {
+        const cachedPayload = findCachedFaceXai(
+          faceXaiCache,
+          face.face_index,
+          multiFaceModelParam,
+          multiFaceXaiParam
+        );
+        if (cachedPayload) {
+          faceXaiResults[String(face.face_index)] = cachedPayload;
+        }
+      }
+      reportPayload = {
+        mode: "multi_face",
+        generated_at: new Date().toISOString(),
+        multi_face_result: multiFaceResult,
+        face_xai_results: faceXaiResults,
+      };
+    } else if (compareResult) {
+      reportPayload = {
+        mode: "compare",
+        generated_at: new Date().toISOString(),
+        compare_result: compareResult,
+      };
+    } else {
+      reportPayload = {
+        mode: "single",
+        generated_at: new Date().toISOString(),
+        single_result: singleResult,
+      };
+    }
+
+    setExportingPdf(true);
+    setErrorBanner(null);
+    try {
+      const { blob, filename } = await exportForensicPdf({
+        file: selectedFile,
+        sampleId: selectedSample?.id || null,
+        reportPayload,
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 100);
+    } catch (err) {
+      setErrorBanner({
+        code: err.code || "pdf_export_failed",
+        status: err.status || 0,
+        message: err.message || "Failed to generate forensic PDF report.",
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  }, [
+    compareResult,
+    exportingPdf,
+    faceXaiCache,
+    hasCompletedResult,
+    multiFaceModelParam,
+    multiFaceResult,
+    multiFaceXaiParam,
+    selectedFile,
+    selectedSample,
+    singleResult,
+  ]);
 
   const runButtonLabel = predicting
     ? compareAll
@@ -791,6 +887,26 @@ export default function App() {
             </section>
 
             <section className="results-column" aria-label="Prediction Telemetry and XAI Viewer">
+              {hasCompletedResult && (
+                <div className="export-pdf-bar">
+                  <div className="export-pdf-copy">
+                    <span className="eyebrow">Forensic Report Deliverable</span>
+                    <span className="export-pdf-note">
+                      Exports SHA-256 digest, verdicts, telemetry, face boxes, and cached XAI
+                      plates without re-running inference.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary export-pdf-btn"
+                    onClick={handleExportPdf}
+                    disabled={exportingPdf}
+                  >
+                    {exportingPdf ? "Generating PDF..." : "Export PDF Report"}
+                  </button>
+                </div>
+              )}
+
               {multiFaceResult ? (
                 <MultiFaceResultsPanel
                   result={multiFaceResult}
