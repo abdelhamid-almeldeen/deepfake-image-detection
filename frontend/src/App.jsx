@@ -18,6 +18,22 @@ import TelemetryPanel from "./components/TelemetryPanel.jsx";
 import XaiViewer from "./components/XaiViewer.jsx";
 import { FALLBACK_MODELS, XAI_LABEL_MAP, XAI_MODES, formatMb, modelDisplayName } from "./utils/format.js";
 
+function buildFaceXaiCacheKey(faceIndex, modelParam, xaiParam) {
+  return `${faceIndex}:${modelParam}:${xaiParam}`;
+}
+
+function findCachedFaceXai(faceXaiCache, faceIndex, modelParam, preferredXaiParam) {
+  if (preferredXaiParam && preferredXaiParam !== "none") {
+    const preferredKey = buildFaceXaiCacheKey(faceIndex, modelParam, preferredXaiParam);
+    if (faceXaiCache[preferredKey]) {
+      return faceXaiCache[preferredKey];
+    }
+  }
+  const prefix = `${faceIndex}:${modelParam}:`;
+  const match = Object.entries(faceXaiCache).find(([cacheKey]) => cacheKey.startsWith(prefix));
+  return match ? match[1] : null;
+}
+
 function EditorialEmblem() {
   const petals = Array.from({ length: 12 }, (_, idx) => idx * 30);
   return (
@@ -93,7 +109,7 @@ export default function App() {
       : xaiMode;
   const activeFaceXaiKey =
     multiFaceResult && selectedFaceIndex != null
-      ? `${selectedFaceIndex}:${multiFaceModelParam}:${multiFaceXaiParam}`
+      ? buildFaceXaiCacheKey(selectedFaceIndex, multiFaceModelParam, multiFaceXaiParam)
       : null;
   const activeFaceXaiResult = activeFaceXaiKey ? faceXaiCache[activeFaceXaiKey] || null : null;
   const activePreviewUrl = selectedSample ? selectedSample.image_url : uploadPreviewUrl;
@@ -194,7 +210,7 @@ export default function App() {
         (xaiMode === "swin_attention" && modelParam !== "swinv2_small" ? "gradcam" : xaiMode);
       if (xaiParam === "none") return;
 
-      const cacheKey = `${face.face_index}:${modelParam}:${xaiParam}`;
+      const cacheKey = buildFaceXaiCacheKey(face.face_index, modelParam, xaiParam);
       if (!overrideOpts?.skipCache && faceXaiCache[cacheKey]) {
         return;
       }
@@ -427,21 +443,14 @@ export default function App() {
     if (multiFaceResult) {
       const faceXaiResults = {};
       for (const face of multiFaceResult.faces || []) {
-        const faceKey = String(face.face_index);
-        const preferredKey =
-          multiFaceXaiParam !== "none"
-            ? `${faceKey}:${multiFaceModelParam}:${multiFaceXaiParam}`
-            : null;
-        if (preferredKey && faceXaiCache[preferredKey]) {
-          faceXaiResults[faceKey] = faceXaiCache[preferredKey];
-          continue;
-        }
-        const fallbackEntry = Object.entries(faceXaiCache).find(([cacheKey]) => {
-          const parts = cacheKey.split(":");
-          return parts[0] === faceKey && parts[1] === multiFaceModelParam;
-        });
-        if (fallbackEntry) {
-          faceXaiResults[faceKey] = fallbackEntry[1];
+        const cachedPayload = findCachedFaceXai(
+          faceXaiCache,
+          face.face_index,
+          multiFaceModelParam,
+          multiFaceXaiParam
+        );
+        if (cachedPayload) {
+          faceXaiResults[String(face.face_index)] = cachedPayload;
         }
       }
       reportPayload = {

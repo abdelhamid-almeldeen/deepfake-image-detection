@@ -123,8 +123,8 @@ class FaceAnalysisSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     face_index: int = Field(ge=1)
-    box: list[int]
-    raw_box: list[int]
+    box: list[int] = Field(min_length=4, max_length=4)
+    raw_box: list[int] = Field(min_length=4, max_length=4)
     detection_score: float = Field(ge=0.0, le=1.0)
     results: list[PredictResponse]
     ensemble: EnsembleVerdictSchema

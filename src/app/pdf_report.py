@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -139,6 +140,35 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16))
 
 
+@dataclass(slots=True)
+class EvidenceMetadata:
+    """Bundled source, digest, and image geometry metadata for the PDF header table."""
+
+    generated_at_utc: datetime
+    source: Literal["upload", "sample"]
+    source_label: str
+    sample_ground_truth: str | None
+    sha256_hex: str
+    file_size_bytes: int
+    oriented_size: tuple[int, int]
+
+
+def _copy_to_rgb(image: Image.Image) -> Image.Image:
+    """Create a fresh RGB copy of caller's image without mutating or closing it."""
+
+    if image.mode in ("RGBA", "LA") or (
+        image.mode == "P" and "transparency" in image.info
+    ):
+        rgba = image.convert("RGBA")
+        try:
+            canvas_rgb = Image.new("RGB", rgba.size, _hex_to_rgb(_BG_HEX))
+            canvas_rgb.paste(rgba, mask=rgba.split()[3])
+            return canvas_rgb
+        finally:
+            rgba.close()
+    return image.convert("RGB")
+
+
 def _decode_xai_image(b64_payload: str, *, field_name: str) -> Image.Image:
     if not isinstance(b64_payload, str) or not b64_payload.strip():
         raise ServiceError(
@@ -187,17 +217,7 @@ def _decode_xai_image(b64_payload: str, *, field_name: str) -> Image.Image:
                     ),
                 )
             opened.load()
-            if opened.mode in ("RGBA", "LA") or (
-                opened.mode == "P" and "transparency" in opened.info
-            ):
-                rgba = opened.convert("RGBA")
-                try:
-                    bg = Image.new("RGB", rgba.size, (250, 246, 240))
-                    bg.paste(rgba, mask=rgba.split()[3])
-                    return bg
-                finally:
-                    rgba.close()
-            return opened.convert("RGB")
+            return _copy_to_rgb(opened)
     except ServiceError:
         raise
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError) as exc:
@@ -206,22 +226,6 @@ def _decode_xai_image(b64_payload: str, *, field_name: str) -> Image.Image:
             error="invalid_xai_image",
             message=f"XAI image field {field_name!r} could not be decoded as a valid image.",
         ) from exc
-
-
-def _copy_to_rgb(image: Image.Image) -> Image.Image:
-    """Create a fresh RGB copy of caller's image without mutating or closing it."""
-
-    if image.mode in ("RGBA", "LA") or (
-        image.mode == "P" and "transparency" in image.info
-    ):
-        rgba = image.convert("RGBA")
-        try:
-            canvas_rgb = Image.new("RGB", rgba.size, _hex_to_rgb(_BG_HEX))
-            canvas_rgb.paste(rgba, mask=rgba.split()[3])
-            return canvas_rgb
-        finally:
-            rgba.close()
-    return image.convert("RGB")
 
 
 def _extract_annotations(
@@ -498,13 +502,7 @@ def _make_numbered_canvas(sha256_prefix: str):
 def _build_metadata_table(
     *,
     styles: dict[str, ParagraphStyle],
-    generated_at_utc: datetime,
-    source: Literal["upload", "sample"],
-    source_label: str,
-    sample_ground_truth: str | None,
-    sha256_hex: str,
-    file_size_bytes: int,
-    oriented_size: tuple[int, int],
+    metadata: EvidenceMetadata,
     request: ForensicPdfReportRequest,
 ) -> Table:
     if request.mode == "single" and request.single_result is not None:
@@ -538,7 +536,7 @@ def _build_metadata_table(
         [
             Paragraph("Report Generated (UTC)", styles["cell_bold"]),
             Paragraph(
-                _pdf_safe_text(generated_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC")),
+                _pdf_safe_text(metadata.generated_at_utc.strftime("%Y-%m-%d %H:%M:%S UTC")),
                 styles["cell"],
             ),
         ],
@@ -549,17 +547,17 @@ def _build_metadata_table(
         [
             Paragraph("Evidence Source", styles["cell_bold"]),
             Paragraph(
-                _pdf_safe_text(f"{source} - {source_label}"),
+                _pdf_safe_text(f"{metadata.source} - {metadata.source_label}"),
                 styles["cell"],
             ),
         ],
     ]
-    if sample_ground_truth:
+    if metadata.sample_ground_truth:
         rows.append(
             [
                 Paragraph("Sample Ground Truth", styles["cell_bold"]),
                 Paragraph(
-                    _pdf_safe_text(sample_ground_truth.upper()),
+                    _pdf_safe_text(metadata.sample_ground_truth.upper()),
                     styles["cell_bold"],
                 ),
             ]
@@ -568,16 +566,16 @@ def _build_metadata_table(
         [
             [
                 Paragraph("SHA-256 Digest", styles["cell_bold"]),
-                Paragraph(_pdf_safe_text(sha256_hex), styles["mono"]),
+                Paragraph(_pdf_safe_text(metadata.sha256_hex), styles["mono"]),
             ],
             [
                 Paragraph("File Size", styles["cell_bold"]),
-                Paragraph(_pdf_safe_text(_format_bytes(file_size_bytes)), styles["cell"]),
+                Paragraph(_pdf_safe_text(_format_bytes(metadata.file_size_bytes)), styles["cell"]),
             ],
             [
                 Paragraph("Oriented Dimensions", styles["cell_bold"]),
                 Paragraph(
-                    _pdf_safe_text(f"{oriented_size[0]} x {oriented_size[1]} px"),
+                    _pdf_safe_text(f"{metadata.oriented_size[0]} x {metadata.oriented_size[1]} px"),
                     styles["cell"],
                 ),
             ],
@@ -908,6 +906,15 @@ def build_forensic_pdf_report(
     temp_images: list[Image.Image] = []
 
     try:
+        metadata = EvidenceMetadata(
+            generated_at_utc=generated_at_utc,
+            source=source,
+            source_label=source_label,
+            sample_ground_truth=sample_ground_truth,
+            sha256_hex=sha256_hex,
+            file_size_bytes=len(raw_bytes),
+            oriented_size=oriented_image.size,
+        )
         # 1. Header & Evidence Metadata
         story: list = [
             Paragraph(
@@ -927,13 +934,7 @@ def build_forensic_pdf_report(
             Spacer(1, 10),
             _build_metadata_table(
                 styles=styles,
-                generated_at_utc=generated_at_utc,
-                source=source,
-                source_label=source_label,
-                sample_ground_truth=sample_ground_truth,
-                sha256_hex=sha256_hex,
-                file_size_bytes=len(raw_bytes),
-                oriented_size=oriented_image.size,
+                metadata=metadata,
                 request=request,
             ),
             Spacer(1, 12),
@@ -1043,7 +1044,11 @@ def build_forensic_pdf_report(
             for face in mf.faces:
                 verdict = face.ensemble.verdict
                 accent_hex, _ = _VERDICT_PALETTE.get(verdict, _VERDICT_PALETTE["uncertain"])
-                box_label = f"[{face.box[0]}, {face.box[1]}, {face.box[2]}, {face.box[3]}]"
+                box_label = (
+                    f"[{face.box[0]}, {face.box[1]}, {face.box[2]}, {face.box[3]}]"
+                    if len(face.box) == 4
+                    else str(face.box)
+                )
                 face_header = (
                     f"Face #{face.face_index} - "
                     f"<font color='{accent_hex}'>{verdict.upper()}</font> "

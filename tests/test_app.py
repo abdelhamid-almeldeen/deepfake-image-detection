@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from typing import Any
 import weakref
+import zlib
 
 import numpy as np
 import pytest
@@ -834,7 +837,11 @@ def test_report_pdf_exports_all_three_modes_without_loading_models(
         fail_if_loaded,
     )
 
-    def assert_pdf_response(resp: Any) -> None:
+    def assert_pdf_response(
+        resp: Any,
+        *,
+        expected_cached_model: str | None = None,
+    ) -> None:
         assert resp.status_code == 200, resp.text
         assert resp.headers["content-type"] == "application/pdf"
         disposition = resp.headers["content-disposition"]
@@ -842,7 +849,22 @@ def test_report_pdf_exports_all_three_modes_without_loading_models(
         assert disposition.endswith('.pdf"')
         assert resp.content.startswith(b"%PDF-")
         assert b"%%EOF" in resp.content[-128:]
-        assert app.state.inference_service.cached_model_name is None
+        assert app.state.inference_service.cached_model_name == expected_cached_model
+
+    def extract_pdf_text(pdf_bytes: bytes) -> str:
+        chunks = [pdf_bytes]
+        for match in re.finditer(rb"stream\r?\n(.*?)\r?\n?endstream", pdf_bytes, re.DOTALL):
+            stream_data = match.group(1)
+            try:
+                chunks.append(zlib.decompress(stream_data))
+                continue
+            except zlib.error:
+                pass
+            try:
+                chunks.append(zlib.decompress(base64.a85decode(stream_data, adobe=True)))
+            except (ValueError, zlib.error):
+                continue
+        return b"\n".join(chunks).decode("latin-1", errors="ignore")
 
     pdf_single = _request(
         app,
@@ -869,6 +891,9 @@ def test_report_pdf_exports_all_three_modes_without_loading_models(
         },
     )
     assert_pdf_response(pdf_compare)
+    compare_pdf_text = extract_pdf_text(pdf_compare.content)
+    assert "Sample Ground Truth" in compare_pdf_text
+    assert "(FAKE)" in compare_pdf_text
 
     pdf_multi = _request(
         app,
@@ -886,6 +911,40 @@ def test_report_pdf_exports_all_three_modes_without_loading_models(
         files={"file": ("group.png", group_png, "image/png")},
     )
     assert_pdf_response(pdf_multi)
+
+    # Warm-cache preservation: an already-loaded model must stay resident with 0 hooks.
+    monkeypatch.undo()
+    warm_resp = _request(
+        app,
+        "POST",
+        "/api/predict",
+        data={"model": "convnext_small", "xai": "none"},
+        files={"file": ("portrait.png", portrait_png, "image/png")},
+    )
+    assert warm_resp.status_code == 200, warm_resp.text
+    warm_model = app.state.inference_service._cached_model
+    assert app.state.inference_service.cached_model_name == "convnext_small"
+    assert warm_model is not None
+
+    monkeypatch.setattr(
+        inference_service_module.factory,
+        "load_inference_checkpoint",
+        fail_if_loaded,
+    )
+    pdf_warm = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={
+            "report_payload": json.dumps(
+                {"mode": "single", "single_result": warm_resp.json()}
+            )
+        },
+        files={"file": ("portrait.png", portrait_png, "image/png")},
+    )
+    assert_pdf_response(pdf_warm, expected_cached_model="convnext_small")
+    assert app.state.inference_service._cached_model is warm_model
+    assert count_registered_hooks(warm_model) == 0
 
 
 def test_report_pdf_validation_errors_return_structured_422(
@@ -946,3 +1005,74 @@ def test_report_pdf_validation_errors_return_structured_422(
     )
     assert r_both.status_code == 422
     assert r_both.json()["error"] == "ambiguous_input_source"
+
+    # Malformed short face.box in multi_face payload must return 422 (not HTTP 500).
+    short_box_payload = {
+        "mode": "multi_face",
+        "multi_face_result": {
+            "model": "convnext_small",
+            "source": "upload",
+            "sample_id": None,
+            "device": "cpu",
+            "image_width": 640,
+            "image_height": 480,
+            "oriented_preview_base64": None,
+            "face_detection_status": "single_face",
+            "min_face_size_px": 48,
+            "faces_detected_total": 1,
+            "faces_evaluated": 1,
+            "skipped_tiny_faces": 0,
+            "overall_verdict": {
+                "verdict": "fake",
+                "manipulated_face_indices": [1],
+                "uncertain_face_indices": [],
+                "real_face_indices": [],
+                "rationale": "Flagged FAKE.",
+            },
+            "faces": [
+                {
+                    "face_index": 1,
+                    "box": [1, 2],
+                    "raw_box": [10, 20, 110, 120],
+                    "detection_score": 0.9,
+                    "results": [
+                        {
+                            "model": "convnext_small",
+                            "model_name": "convnext_small.fb_in22k_ft_in1k",
+                            "predicted_class": "fake",
+                            "probabilities": {"real": 0.1, "fake": 0.9},
+                            "confidence": 0.9,
+                            "xai_method": "none",
+                            "inference_latency_ms": 10.0,
+                            "xai_latency_ms": 0.0,
+                            "peak_ram_mb": 200.0,
+                            "device": "cpu",
+                        }
+                    ],
+                    "ensemble": {
+                        "verdict": "fake",
+                        "probabilities": {"real": 0.1, "fake": 0.9},
+                        "confidence": 0.9,
+                        "strategy": "mean_probability",
+                        "models_evaluated": 1,
+                        "votes": {"real": 0, "fake": 1},
+                        "agreement": "single_model",
+                        "uncertainty_reason": None,
+                        "rationale": "Single backbone predicts FAKE.",
+                    },
+                }
+            ],
+            "unavailable_models": [],
+            "total_inference_latency_ms": 10.0,
+            "overall_peak_ram_mb": 200.0,
+        },
+    }
+    r_short_box = _request(
+        app,
+        "POST",
+        "/api/report/pdf",
+        data={"report_payload": json.dumps(short_box_payload)},
+        files={"file": ("portrait.png", portrait_png, "image/png")},
+    )
+    assert r_short_box.status_code == 422, r_short_box.text
+    assert r_short_box.json()["error"] == "invalid_report_payload"

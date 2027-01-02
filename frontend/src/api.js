@@ -26,7 +26,7 @@ async function parseErrorResponse(response) {
   }
 }
 
-async function requestJson(url, options, fallbackErrorMessage) {
+async function requestResponse(url, options, fallbackErrorMessage) {
   let response;
   try {
     response = await fetch(url, options);
@@ -39,6 +39,11 @@ async function requestJson(url, options, fallbackErrorMessage) {
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
+  return response;
+}
+
+async function requestJson(url, options, fallbackErrorMessage) {
+  const response = await requestResponse(url, options, fallbackErrorMessage);
   return response.json();
 }
 
@@ -155,21 +160,14 @@ export async function exportForensicPdf({
   }
   formData.append("report_payload", JSON.stringify(reportPayload));
 
-  let response;
-  try {
-    response = await fetch("/api/report/pdf", {
+  const response = await requestResponse(
+    "/api/report/pdf",
+    {
       method: "POST",
       body: formData,
-    });
-  } catch (err) {
-    throw new ApiError(
-      `PDF report export failed to reach backend: ${err?.message || "network error"}.`,
-      { code: "network_error" }
-    );
-  }
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
-  }
+    },
+    "PDF report export failed to reach backend"
+  );
   const blob = await response.blob();
   const filename = extractFilenameFromDisposition(response.headers.get("Content-Disposition"));
   return { blob, filename };

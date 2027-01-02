@@ -265,6 +265,24 @@ def test_request_schema_enforces_exact_mode_pairing_and_face_xai_keys() -> None:
         ForensicPdfReportRequest(mode="multi_face", multi_face_result=multi, face_xai_results={"abc": single})
     with pytest.raises(ValidationError):
         ForensicPdfReportRequest(mode="multi_face", multi_face_result=multi, face_xai_results={"02": single})
+    with pytest.raises(ValidationError):
+        FaceAnalysisSchema(
+            face_index=1,
+            box=[1, 2],
+            raw_box=[1, 2, 3, 4],
+            detection_score=0.9,
+            results=multi.faces[0].results,
+            ensemble=multi.faces[0].ensemble,
+        )
+    with pytest.raises(ValidationError):
+        FaceAnalysisSchema(
+            face_index=1,
+            box=[1, 2, 3, 4],
+            raw_box=[1, 2, 3, 4, 5],
+            detection_score=0.9,
+            results=multi.faces[0].results,
+            ensemble=multi.faces[0].ensemble,
+        )
 
     valid = ForensicPdfReportRequest(
         mode="multi_face",
@@ -335,6 +353,8 @@ def test_build_compare_mode_pdf_includes_ensemble_and_all_three_models() -> None
         assert "SwinV2-Small" in text
         assert "Split 2 FAKE / 1 REAL" in text
         assert "fake_004" in text
+        assert "Sample Ground Truth" in text
+        assert "(FAKE)" in text
     finally:
         img.close()
 
